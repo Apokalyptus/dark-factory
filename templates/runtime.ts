@@ -10,7 +10,12 @@ import { join, dirname, resolve } from "node:path";
 import { exec, git } from "./commands.ts";
 import { branchGuard } from "./branches.ts";
 import { cleanup } from "./cleanup.ts";
-import { createReporter, openCockpit, showStatus } from "./cockpit.ts";
+import {
+  createReporter,
+  openCockpit,
+  showStatus,
+  watchCockpit,
+} from "./cockpit.ts";
 import { createInterface } from "node:readline/promises";
 import { parse } from "yaml";
 import { z } from "zod";
@@ -318,6 +323,7 @@ function ready(job: Job, report: string, timeout: number) {
       "Definition of Ready not met",
       job.id,
     );
+    reporter.log("planner", reasons.map((r) => "- " + r).join("\n"), job.id);
     state(job, "ready-for-agent", "needs-info");
     const message = `Ticket ${job.id}: needs-info — Definition of Ready not met. No implementation started.\n${reasons.map((r) => "- " + r).join("\n")}\nUpdate the ticket, then approve it again. Report: ${report}`;
     writeFileSync(join(report, "summary.md"), message);
@@ -413,12 +419,14 @@ async function processJob(job: Job) {
       if (!diff || Buffer.byteLength(diff) > 70000)
         throw Error("Diff empty or too large. Split this ticket.");
       const tree = git(dir, "write-tree");
+      reporter.log("developer", git(dir, "diff", "--cached", "--stat"), job.id);
       reporter.report("developer", "idle", "Changes staged", job.id);
       reporter.report("tester", "working", "Running automated tests", job.id);
       let evidence: Evidence;
       try {
         const started = Date.now();
         const stdout = check(dir, config.test, remaining());
+        reporter.log("tester", stdout, job.id);
         evidence = {
           tree,
           command: config.test,
@@ -452,6 +460,7 @@ async function processJob(job: Job) {
       } catch (e) {
         feedback = String(e);
         result.tests.push(feedback);
+        reporter.log("tester", feedback, job.id);
         reporter.report("tester", "blocked", "Automated checks failed", job.id);
         if (++failed > config.retries) throw e;
         continue;
@@ -463,6 +472,7 @@ async function processJob(job: Job) {
         reporter.report(role, "working", "Reviewing staged diff", job.id);
         feedback = ai(role, instruction);
         result.reviews.push(`${role}: ${feedback}`);
+        reporter.log(role, feedback, job.id);
         if (feedback !== "APPROVED") {
           reporter.report(role, "blocked", "Changes requested", job.id);
           break;
@@ -628,6 +638,8 @@ async function main() {
   const [cmd, mode] = process.argv.slice(2);
   if (cmd === "guide") return console.log(read(".factory/README.md"));
   if (cmd === "cockpit") return openCockpit(root);
+  if (cmd === "watch")
+    return watchCockpit(root, mode || "overview", process.argv[4] === "--once");
   if (cmd === "status") return showStatus(root);
   if (cmd === "sanity") return guard.sanity();
   if (cmd === "cleanup") {
@@ -663,7 +675,7 @@ async function main() {
     return;
   }
   console.log(
-    "Use ./factory doctor | status | sanity | cleanup [--dry-run] | guide | analyse | plan | cockpit | work [--once|--batch|--watch]",
+    "Use ./factory doctor | status | watch [overview|<role>] | sanity | cleanup [--dry-run] | guide | analyse | plan | cockpit | work [--once|--batch|--watch]",
   );
 }
 main().catch((e) => {

@@ -127,6 +127,38 @@ if (args[0] === "--version") {
       },
     }),
   );
+} else if (cmd === "pane process-info") {
+  const paneId = arg("--pane");
+  const pane = s.panes.find((p) => p.pane_id === paneId);
+  const busy = pane?.busy;
+  console.log(
+    JSON.stringify({
+      id: "cli:pane:process_info",
+      result: {
+        type: "pane_process_info",
+        process_info: {
+          pane_id: paneId,
+          shell_pid: 100,
+          foreground_processes: busy
+            ? [
+                { pid: 100, name: "bash" },
+                { pid: 200, name: "node" },
+              ]
+            : [{ pid: 100, name: "bash" }],
+        },
+      },
+    }),
+  );
+} else if (cmd === "pane run") {
+  const paneId = args[2];
+  if (!paneId || paneId.startsWith("-")) {
+    process.stderr.write(`unknown option: ${args[2] ?? ""}\n`);
+    process.exit(2);
+  }
+  const pane = s.panes.find((p) => p.pane_id === paneId);
+  if (pane) pane.busy = true;
+  save(s);
+  console.log(JSON.stringify({ id: "cli:pane:run", result: { type: "ok" } }));
 } else if (cmd === "pane report-agent") {
   const paneId = args[2];
   if (!paneId || paneId.startsWith("-")) {
