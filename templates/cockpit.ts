@@ -1,8 +1,12 @@
 import {
   appendFileSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { basename, join } from "node:path";
@@ -11,7 +15,40 @@ import { probe, roles, run, type Role } from "./shared.ts";
 
 export const cockpitFile = ".factory/cockpit.json";
 export const cockpitTabs = ["overview", ...roles] as const;
+export type CockpitTab = (typeof cockpitTabs)[number];
 export type AgentState = "idle" | "working" | "blocked" | "unknown";
+
+export function logFile(root: string, tab: CockpitTab): string {
+  return join(
+    root,
+    ".factory/reports",
+    tab === "overview" ? "live.log" : `agent-${tab}.log`,
+  );
+}
+
+function paneAtShell(root: string, paneId: string): boolean {
+  const p = probe(root, "herdr", "pane", "process-info", "--pane", paneId);
+  if (p.status !== 0) return false;
+  try {
+    const info = (
+      JSON.parse(p.stdout) as {
+        result?: {
+          process_info?: {
+            shell_pid?: number;
+            foreground_processes?: { pid: number }[];
+          };
+        };
+      }
+    ).result?.process_info;
+    if (!info?.shell_pid || !info.foreground_processes) return false;
+    return (
+      info.foreground_processes.length === 1 &&
+      info.foreground_processes[0].pid === info.shell_pid
+    );
+  } catch {
+    return false;
+  }
+}
 
 const stateSchema = z.object({
   workspaceId: z.string().min(1),
@@ -66,6 +103,7 @@ export function openCockpit(root: string): CockpitState | null {
   )?.workspace_id;
 
   const panes: Record<string, string> = {};
+  const createdTabs = new Set<string>();
   if (!workspaceId) {
     const created = herdrJson<{
       result: {
@@ -84,6 +122,7 @@ export function openCockpit(root: string): CockpitState | null {
       "overview",
     );
     panes.overview = created.result.root_pane.pane_id;
+    createdTabs.add("overview");
   } else {
     probe(root, "herdr", "workspace", "focus", workspaceId);
   }
@@ -118,11 +157,20 @@ export function openCockpit(root: string): CockpitState | null {
       "--no-focus",
     );
     panes[name] = created.result.root_pane.pane_id;
+    createdTabs.add(name);
   }
 
   const saved: CockpitState = { workspaceId, label, panes };
-  mkdirSync(join(root, ".factory"), { recursive: true });
+  mkdirSync(join(root, ".factory/reports"), { recursive: true });
   writeFileSync(join(root, cockpitFile), JSON.stringify(saved, null, 2) + "\n");
+  for (const name of cockpitTabs) {
+    const file = logFile(root, name);
+    if (!existsSync(file)) writeFileSync(file, "");
+    const paneId = panes[name];
+    if (paneId && (createdTabs.has(name) || paneAtShell(root, paneId))) {
+      probe(root, "herdr", "pane", "run", paneId, `./factory watch ${name}`);
+    }
+  }
 
   for (const role of roles) {
     if (!panes[role]) continue;
@@ -159,7 +207,7 @@ export function openCockpit(root: string): CockpitState | null {
   console.log(`Herdr workspace ready: ${label} (${workspaceId})`);
   console.log(`Tabs: ${cockpitTabs.join(", ")}`);
   console.log(
-    "Tip: run ./factory status or tail -f .factory/reports/live.log in the overview tab.",
+    "Live streams started in idle tabs. Press Ctrl+C in any tab to return to its shell.",
   );
   return saved;
 }
@@ -179,12 +227,11 @@ export function createReporter(root: string) {
 
   return {
     report(role: Role, state: AgentState, message: string, ticket?: string) {
+      const line = `${new Date().toISOString()} [${role}] [${state}]${ticket ? ` #${ticket}` : ""} ${message}\n`;
       try {
         mkdirSync(join(root, ".factory/reports"), { recursive: true });
-        appendFileSync(
-          liveLog,
-          `${new Date().toISOString()} [${role}] [${state}]${ticket ? ` #${ticket}` : ""} ${message}\n`,
-        );
+        appendFileSync(liveLog, line);
+        appendFileSync(logFile(root, role), line);
       } catch {
         // Best-effort log; never interrupt work.
       }
@@ -225,7 +272,79 @@ export function createReporter(root: string) {
         ...(ticket ? ["--token", `ticket=${ticket}`] : []),
       );
     },
+    log(role: Role, detail: string, ticket?: string) {
+      const trimmed = detail.trim();
+      if (!trimmed) return;
+      const body =
+        trimmed.length > 4000
+          ? trimmed.slice(0, 4000) + "\n... (truncated)"
+          : trimmed;
+      try {
+        mkdirSync(join(root, ".factory/reports"), { recursive: true });
+        appendFileSync(
+          logFile(root, role),
+          `--- ${new Date().toISOString()} [${role}]${ticket ? ` #${ticket}` : ""} ---\n${body}\n`,
+        );
+      } catch {
+        // Best-effort log; never interrupt work.
+      }
+    },
   };
+}
+
+export async function watchCockpit(
+  root: string,
+  target = "overview",
+  once = false,
+) {
+  if (!cockpitTabs.includes(target as CockpitTab))
+    throw Error(`Use ./factory watch [${cockpitTabs.join("|")}]`);
+  const tab = target as CockpitTab;
+  const file = logFile(root, tab);
+  mkdirSync(join(root, ".factory/reports"), { recursive: true });
+  if (!existsSync(file)) writeFileSync(file, "");
+
+  console.log(
+    `Dark Factory · ${basename(root)} · ${tab === "overview" ? "Live Overview" : `Agent: ${tab}`}`,
+  );
+  console.log("Press Ctrl+C to stop watching and return to your shell.\n");
+
+  const initial = readFileSync(file, "utf8");
+  let offset = Buffer.byteLength(initial, "utf8");
+  if (initial.trim()) {
+    const lines = initial.trimEnd().split("\n");
+    console.log(lines.slice(-30).join("\n"));
+  } else {
+    console.log("Waiting for activity...");
+  }
+  if (once) return;
+
+  await new Promise<void>((resolve) => {
+    const timer = setInterval(() => {
+      try {
+        const size = statSync(file).size;
+        if (size < offset) offset = 0;
+        if (size === offset) return;
+        const fd = openSync(file, "r");
+        try {
+          const buf = Buffer.alloc(size - offset);
+          readSync(fd, buf, 0, buf.length, offset);
+          offset = size;
+          process.stdout.write(buf.toString("utf8"));
+        } finally {
+          closeSync(fd);
+        }
+      } catch {
+        // Ignore transient read errors while rotating.
+      }
+    }, 350);
+    const stop = () => {
+      clearInterval(timer);
+      resolve();
+    };
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+  });
 }
 
 export function showStatus(root: string) {

@@ -627,13 +627,20 @@ test("REQ-HERDR-COCKPIT AC-1 & AC-3: idempotent project workspace, per-agent tab
   assert.equal(Object.keys(saved.panes).length, 6);
   // .factory/cockpit.json must be ignored by Git
   assert.match(f.git("check-ignore", ".factory/cockpit.json"), /cockpit\.json/);
-  // Second run reuses the workspace and creates no duplicate tabs
+  // Second run reuses the workspace, creates no duplicate tabs, and skips busy panes
   f.cmd(f.root, "./factory", ["cockpit"]);
   const state = JSON.parse(
     readFileSync(join(f.temp, "herdr-state.json"), "utf8"),
   );
   assert.equal(state.workspaces.length, 1);
   assert.equal(state.tabs.length, 6);
+  const herdrLog = readFileSync(join(f.temp, "herdr.log"), "utf8");
+  assert.equal(
+    herdrLog.match(/pane run w1:p\d+ \.\/factory watch /g)?.length,
+    6,
+  );
+  assert.match(herdrLog, /pane run w1:p\d+ \.\/factory watch overview/);
+  assert.match(herdrLog, /pane run w1:p\d+ \.\/factory watch developer/);
   assert.match(
     f.cmd(f.root, "./factory", ["status"]),
     /Workspace: factory: app \(w1\)[\s\S]*developer\s+idle/,
@@ -678,6 +685,18 @@ test(
     );
     assert.match(liveLog, /\[developer\] \[working\] #1/);
     assert.match(liveLog, /\[reviewer\] \[idle\] #1 Approved/);
+    assert.match(
+      f.cmd(f.root, "./factory", ["watch", "developer", "--once"]),
+      /Agent: developer[\s\S]*convert\.cjs/,
+    );
+    assert.match(
+      f.cmd(f.root, "./factory", ["watch", "tester", "--once"]),
+      /Agent: tester[\s\S]*DF_1_AC_1/,
+    );
+    assert.match(
+      f.cmd(f.root, "./factory", ["watch", "overview", "--once"]),
+      /Live Overview[\s\S]*\[reviewer\] \[idle\] #1 Approved/,
+    );
   },
 );
 test(
