@@ -15,6 +15,7 @@ This project follows Semantic Versioning. Release notes use Keep a Changelog cat
 - Requirement IDs, per-criterion test evidence and links to the tested commit in PRs and local reports.
 - Branch sanity guard (`./factory sanity`), safe fast-forward, duplicate branch/PR prevention and verified post-merge cleanup (`./factory cleanup [--dry-run]`).
 - Builder CI workflow (`.github/workflows/builder.yml`) running type checks and isolated tests on pull requests.
+- Herdr project cockpit (`./factory cockpit`) creating/reusing a `factory: <project>` workspace with `overview` and per-agent role tabs, live agent status reporting (`idle`, `working`, `blocked`) and `./factory status`.
 
 ### Changed
 

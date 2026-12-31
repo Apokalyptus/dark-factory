@@ -70,7 +70,7 @@ For a second, independent project, replay answers from the first. Review the fil
 - Pi or Herdr missing? The survey offers separate installs. To install manually use `npm install -g @earendil-works/pi-coding-agent` and [Herdr's installation guide](https://github.com/herdrdev/herdr). Reopen the terminal so it finds new tools. `bwrap` is required for worker checks, not for planning.
 - `Conflict`: no blind replacement. Inspect the path, compare changes in Git, and use `--reconfigure` for an existing instance. Custom files and obsolete workflows need manual review. External changes are not rolled back after an error.
 - `doctor` checks local credential readiness, not provider billing, live inference, branch protection or write permissions. Exit code 2 from setup means files were prepared but a handover check failed. Exit 1 signals an error; read the message before retrying.
-- `./factory cockpit` opens Herdr. In a pane, change into your project if necessary and run `./factory work --once`. Herdr is not a scheduler.
+- `./factory cockpit` opens or reuses a dedicated Herdr workspace (`factory: <project>`) with `overview` plus one tab per agent role (`analyst`, `planner`, `developer`, `tester`, `reviewer`). Worker and interactive runs report live `idle`, `working` and `blocked` states to those panes and append to `.factory/reports/live.log`. Run `./factory status` to inspect states from any terminal. Herdr is not a scheduler; workers still run without Herdr.
 
 ## Builder development
 
