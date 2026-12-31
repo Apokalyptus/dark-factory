@@ -131,6 +131,7 @@ export function openCockpit(root: string): CockpitState | null {
       "herdr",
       "pane",
       "report-agent",
+      panes[role],
       "--source",
       "dark-factory",
       "--agent",
@@ -139,7 +140,6 @@ export function openCockpit(root: string): CockpitState | null {
       "idle",
       "--message",
       "Ready",
-      panes[role],
     );
   }
   probe(
@@ -147,13 +147,13 @@ export function openCockpit(root: string): CockpitState | null {
     "herdr",
     "workspace",
     "report-metadata",
+    workspaceId,
     "--source",
     "dark-factory",
     "--token",
     `project=${project}`,
     "--token",
     "state=idle",
-    workspaceId,
   );
 
   console.log(`Herdr workspace ready: ${label} (${workspaceId})`);
@@ -197,6 +197,7 @@ export function createReporter(root: string) {
           "herdr",
           "pane",
           "report-agent",
+          paneId,
           "--source",
           "dark-factory",
           "--agent",
@@ -205,7 +206,6 @@ export function createReporter(root: string) {
           state,
           "--message",
           message,
-          paneId,
         );
       }
       probe(
@@ -213,6 +213,7 @@ export function createReporter(root: string) {
         "herdr",
         "workspace",
         "report-metadata",
+        cockpit.workspaceId,
         "--source",
         "dark-factory",
         "--token",
@@ -222,7 +223,6 @@ export function createReporter(root: string) {
         "--token",
         `state=${state}`,
         ...(ticket ? ["--token", `ticket=${ticket}`] : []),
-        cockpit.workspaceId,
       );
     },
   };
