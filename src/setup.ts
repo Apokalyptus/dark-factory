@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { basename, join, dirname, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { spawnSync } from "node:child_process";
+import { handover, quote } from "./handover.ts";
 import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 import { parse, stringify } from "yaml";
@@ -100,7 +100,20 @@ async function main() {
     );
   const target = v.reconfigure || v.target;
   const path = target && pathOf(target);
-  const load = (f: string) => schema.parse(parse(readFileSync(f, "utf8")));
+  const load = (f: string) => {
+    const result = schema.safeParse(parse(readFileSync(f, "utf8")));
+    if (!result.success)
+      throw Error(
+        `Check ${f}:\n` +
+          result.error.issues
+            .map(
+              (issue) =>
+                `${issue.path.join(".") || "Settings"}: ${issue.message}`,
+            )
+            .join("\n"),
+      );
+    return result.data;
+  };
   const { root, c } =
     v.config && path
       ? { root: path, c: load(v.config) }
@@ -236,9 +249,17 @@ async function main() {
     console.log(
       "Install GitHub CLI from https://cli.github.com then run gh auth login.",
     );
-  if (v["dry-run"]) return console.log("Preview only. No project changes.");
-  if (!v.yes && !(await ui.yes("Apply this plan? Nothing will be pushed.")))
-    return console.log("Cancelled. No project changes.");
+  if (
+    v["dry-run"] ||
+    (!v.yes && !(await ui.yes("Apply this plan? Nothing will be pushed.")))
+  ) {
+    const args = v.reconfigure
+      ? `--reconfigure ${quote(root)}`
+      : `${v.config ? `--config ${quote(v.config)} ` : ""}--target ${quote(root)}`;
+    return console.log(
+      `\n${v["dry-run"] ? "Preview only" : "Cancelled"}. No project changes.\n${v.config ? "To review the saved settings and confirm installation" : "Your answers were not saved. To repeat the survey for this folder and confirm installation"}, run:\n  ./setup ${args}\nAt the final question, type yes only if the folder and proposed changes look right.`,
+    );
+  }
   if (online && probe(process.cwd(), "gh", "auth", "status").status !== 0)
     throw Error(
       "Run gh auth login first. Choose GitHub.com and follow the browser instructions.",
@@ -316,30 +337,7 @@ async function main() {
       }),
       !!old,
     );
-  console.log(
-    `\nProject files prepared. No product code created.\nTo return later, run these two commands:\n  cd '${root.replaceAll("'", "'\\''")}'\n  ./factory doctor`,
-  );
-  const ok =
-    spawnSync("./factory", ["doctor"], { cwd: root, stdio: "inherit" })
-      .status === 0;
-  if (!ok) {
-    console.log(
-      "Files are saved, but setup is not ready for handover. Fix the items above, then run ./factory doctor and ./factory analyse from the project folder. Use ./factory guide for a worked example.",
-    );
-    process.exitCode = 2;
-    return;
-  }
-  if (v.yes) return;
-  console.log(
-    "Analyse = describe an idea. Cockpit = open Herdr. Work = run one approved job. Guide = show an example. Exit = return to your terminal.",
-  );
-  const action = await ui.choose(
-    "Start a fresh session in your project? Analysis and work can use paid AI requests.",
-    ["analyse", "cockpit", "work", "guide", "exit"] as const,
-    c.intake === "interactive" ? "analyse" : "guide",
-  );
-  ui.close();
-  if (action !== "exit") run(root, "./factory", action);
+  await handover(root, c, ui, !!v.yes);
 }
 main()
   .catch((e) => {

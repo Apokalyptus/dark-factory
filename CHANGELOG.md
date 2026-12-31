@@ -10,6 +10,13 @@ This project follows Semantic Versioning. Release notes use Keep a Changelog cat
 - Pi roles, Matt Pocock skill discovery and installation, Herdr launch and readiness checks.
 - Local Markdown and GitHub ticket flows, worktree execution, isolated checks, independent review and local reports.
 - Optional GitHub workflows and generation manifest.
+- Guided model selection, recovery instructions and project-specific next steps.
+- Extensible Definition of Ready, pre-implementation planner checks and `needs-info` feedback.
+- Requirement IDs, per-criterion test evidence and links to the tested commit in PRs and local reports.
+
+### Changed
+
+- Worker tickets require readiness fields and numbered acceptance criteria. A successful test exit alone no longer permits publication. See `templates/guide.md` for the expected reporter output.
 
 ### Known limitations
 

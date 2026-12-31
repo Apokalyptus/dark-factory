@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import {
   defaults,
   roles,
+  model,
   currentModel,
   output,
   probe,
@@ -30,11 +31,14 @@ export function questions() {
     label: string,
     options: readonly T[],
     value: T,
+    descriptions?: Partial<Record<T, string>>,
   ) {
     while (true) {
       console.log("\n" + label);
       options.forEach((v, i) =>
-        console.log(`  ${i + 1}. ${v}${v === value ? " (Enter)" : ""}`),
+        console.log(
+          `  ${i + 1}. ${v}${v === value ? " (Enter)" : ""}${descriptions?.[v] ? ` — ${descriptions[v]}` : ""}`,
+        ),
       );
       const raw = await ask("Number or name", value);
       const v = options[Number(raw) - 1] ?? raw;
@@ -63,7 +67,7 @@ export async function survey(ui: UI, target?: string, previous?: Config) {
   );
   const advanced =
     (await choose(
-      "Quick uses safe defaults. Advanced also lets you tune each agent, checks and releases.",
+      "First time? Choose Quick. You can revisit these choices later without starting a new project.\nAdvanced lets you choose different AI models, limit retries and set release rules.",
       ["quick", "advanced"] as const,
       "quick",
     )) === "advanced";
@@ -108,7 +112,7 @@ export async function survey(ui: UI, target?: string, previous?: Config) {
           previous?.tracker ?? "github",
         );
   c.intake = await choose(
-    "Start with a conversation (e.g. “I need to track invoices”) or use tickets you have already written?",
+    "How far along are you? This changes the suggested next step, not where your work is saved.\nInteractive: start from an idea like “I need to track invoices”. Pi asks what should happen and helps you write a specification.\nTickets: you already have small jobs with clear success criteria. Nothing runs until you approve a job and start the worker.",
     ["interactive", "tickets"] as const,
     c.intake,
   );
@@ -145,7 +149,7 @@ export async function survey(ui: UI, target?: string, previous?: Config) {
   );
   if (missing.length || advanced)
     c.install = await choose(
-      "Local adds missing guides only to this project. Global shares them with every Pi project. Skip leaves installation to you.",
+      "Skills give Pi repeatable instructions, for example how to turn a feature into small tickets.\nLocal keeps missing guides with this project (recommended for teams). Global shares them across projects on this computer.\nSkip downloads nothing. You will need to install any missing guides or remove them from the configuration before handover.",
       ["local", "global", "skip"] as const,
       c.install,
     );
@@ -168,38 +172,64 @@ export async function survey(ui: UI, target?: string, previous?: Config) {
         ? " (credentials found)"
         : " — not ready. You can finish setup now and sign in later with pi → /login → /model."),
   );
-  if (
-    await yes("Choose one model for all roles instead of using saved settings?")
-  ) {
+  console.log(
+    "Each role is a separate task, not a separate subscription. One model can handle all roles.\nChoose No to keep the current settings. Choose Yes to pick a different model for everyone.",
+  );
+  const shared = await yes(
+    "Choose one model for all roles instead of using saved settings?",
+  );
+  if (shared || advanced) {
     const list = output(process.cwd(), "pi", "--offline", "--list-models")
       .split("\n")
       .slice(1)
       .map((l) => l.trim().split(/\s+/).slice(0, 2).join("/"))
-      .filter((v) => v.includes("/"));
-    console.log(
-      list.map((v, i) => `${i + 1}. ${v}`).join("\n"),
-      "\nA model is the AI that answers your requests. Pick one your account can access.",
-    );
-    while (true) {
-      const input = await ask(
-        "Enter a number, provider/model, or default",
-        "default",
+      .filter((v) => model.safeParse(v).success);
+    const showList = () =>
+      console.log(
+        list.length
+          ? list.map((v, i) => `${i + 1}. ${v}`).join("\n")
+          : "Pi did not return a model list. Use default to set up Pi later.",
       );
-      const m = list[Number(input) - 1] ?? input;
-      if (m === "default" || /^[\w.-]+\/[\w.:/-]+$/.test(m)) {
-        for (const r of roles) c.models[r] = m;
-        break;
+    showList();
+    const hint = `${list.length ? `Enter a list number (1–${list.length}), ` : "Enter "}a full name like provider/model, or default for Pi settings.`;
+    console.log(
+      "Pick a model your account can access. " +
+        hint +
+        "\nPress Enter to keep the value in brackets. Type ? to see the list again.",
+    );
+    async function pickModel(label: string, current: string) {
+      while (true) {
+        const input = await ask(label, current);
+        if (input === "?") {
+          showList();
+          continue;
+        }
+        const choice = /^\d+$/.test(input) ? list[Number(input) - 1] : input;
+        const parsed = model.safeParse(choice);
+        if (parsed.success) return parsed.data;
+        console.log("That choice is not valid. " + hint);
       }
-      console.log("Use a number from the list or type default.");
+    }
+    if (shared) {
+      const choice = await pickModel("Model for all roles", "default");
+      for (const r of roles) c.models[r] = choice;
+    }
+    if (advanced) {
+      console.log(
+        "Press Enter for each role unless you have a reason to change it. For example, use a second model for an independent opinion on code.\nAnalyst clarifies your idea. Planner splits it into jobs. Developer writes code.\nTester checks the examples. Reviewer looks for mistakes before you see the result.",
+      );
+      for (const r of roles)
+        c.models[r] = await pickModel(`Model for ${r}`, c.models[r]);
     }
   }
   if (advanced) {
-    for (const r of roles)
-      c.models[r] = await ask(`Model for ${r}`, c.models[r]);
     c.autonomy = await choose(
-      "Supervised runs approved tickets up to review. Assisted asks again before each job. Neither merges.",
+      "How much confirmation do you want after approving a ticket?\nSupervised lets a started worker proceed to review. Assisted asks again before each job — useful while learning or watching costs.\nNeither puts changes into your main branch. You decide whether to accept them.",
       ["supervised", "assisted"] as const,
       c.autonomy,
+    );
+    console.log(
+      "Limits prevent repeated attempts from using too much time or money. They are not a spending cap.\nFor example, 2 retries means one initial attempt and up to two more after a failed test.\nReview feedback has a separate limit. Set it to 0 to stop at the first rejection and inspect the work yourself.",
     );
     for (const [key, text] of [
       ["minutes", "Minutes before stopping a job (1–240)"],
@@ -221,7 +251,7 @@ export async function survey(ui: UI, target?: string, previous?: Config) {
     }
   }
   console.log(
-    "\n4 / 5   Quality checks\nA test checks behavior. A linter spots code mistakes. No application yet? Leave the command empty.\nA pending check waits until the project has a real command. Only accept commands you trust.",
+    "\n4 / 5   Quality checks\nA test checks behavior, e.g. whether 0 °C becomes 32 °F. The worker runs your test command before asking for review.\nNo application yet? Leave it blank. You can plan now and add the command later, before starting the worker.\nA linter checks code for common mistakes such as unused variables. It is optional.\nChoose a command that prints each passing test name (e.g. node --test --test-reporter=tap or pytest -v). The worker needs this evidence for each ticket.\nOnly use commands you trust. A suggested command comes from the project, not from a successful test run.",
   );
   for (const k of ["test", "lint"] as const) {
     if (advanced || c[k] || k === "test") {
@@ -246,7 +276,7 @@ export async function survey(ui: UI, target?: string, previous?: Config) {
         "Automatic test workflows need a Node project with package-lock.json. Other stacks: configure CI later.",
       );
     c.gates.dependabot = (await yes(
-      "Ask Dependabot to propose weekly package updates?",
+      "Dependabot proposes weekly updates to libraries your app uses. You review each proposal; updates are not merged automatically.\nEnable this for an npm project if you can review the extra requests?",
       c.gates.dependabot !== "disabled",
     ))
       ? npm
@@ -254,13 +284,13 @@ export async function survey(ui: UI, target?: string, previous?: Config) {
         : "pending"
       : "disabled";
     c.gates.codeql = (await yes(
-      "Request CodeQL security scans? Requires GitHub support and a supported language.",
+      "CodeQL looks for potential security problems that ordinary tests can miss. This setup generates scans for public JavaScript or TypeScript projects. Other requests stay pending.\nRequest a CodeQL scan?",
       c.gates.codeql !== "disabled",
     ))
       ? "pending"
       : "disabled";
     c.gates.approvals = (await yes(
-      "Plan a required review by another person? You must enable branch protection on GitHub.",
+      "A required human review helps teams catch mistakes before merging. If you work alone, you may have nobody to approve your changes.\nRecord this requirement? You must still turn on branch protection in GitHub.",
       c.gates.approvals !== "disabled",
     ))
       ? "pending"
@@ -278,25 +308,25 @@ export async function survey(ui: UI, target?: string, previous?: Config) {
     );
   if (advanced) {
     c.release = await choose(
-      "SemVer: 1.2.3 = major change, feature, fix. Calendar: e.g. 2026.09. Existing preserves your rules.",
+      "SemVer tells users what changed: starting at 1.2.3, a fix becomes 1.2.4, a compatible feature 1.3.0, a breaking change 2.0.0.\nCalendar tells users when you released, e.g. 2026.09. Choose existing for a project with its own rules, or later if unsure.",
       ["semver", "calendar", "existing", "later"] as const,
       c.release,
     );
     c.conventions = await yes(
-      "Prefix commits by purpose, e.g. fix: correct tax?",
+      "A commit is a saved change. Labels like “feat: add invoices” or “fix: correct tax” make the history easier to scan.\nUse a purpose prefix on worker commits?",
       c.conventions,
     );
     c.changelog = await yes(
-      "Recommend a human-readable change log?",
+      "A changelog summarizes releases for users, e.g. “Invoices can now be exported as PDF”.\nRecommend keeping one? This records a preference, not an automatic writer.",
       c.changelog,
     );
     c.tags = await yes(
-      "Recommend Git tags (named snapshots, e.g. v1.0.0)?",
+      "A Git tag names the exact code you shipped, so you can find it again when someone reports a bug.\nRecommend tags such as v1.0.0? You still create them yourself.",
       c.tags,
     );
     if (c.repository !== "local")
       c.autoRelease = await yes(
-        "Create a release workflow triggered by pushing a v* tag?",
+        "Once installed on GitHub, this workflow publishes release notes whenever you push a tag starting with v, such as v1.0.0. It does not deploy your app.\nCreate the workflow? Choose No if you want to review releases manually.",
         c.autoRelease,
       );
   }

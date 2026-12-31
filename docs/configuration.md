@@ -11,7 +11,7 @@ Run `./setup` to generate `.factory/setup.yaml`. It is plain text: use spaces fo
 | `skills`, `install` | Skill names, plus `local`, `global` or `skip` for missing skills. Resolution order: project `.pi`, project `.agents`, Pi agent home, user `.agents`. New downloads use the pinned Matt Pocock revision in `src/generate.ts`; preinstalled versions are reused, not replaced. Install custom skills manually before selecting them. Review upstream licensing before redistributing. |
 | `models` | Each of `analyst`, `planner`, `developer`, `tester`, `reviewer` accepts `default` or `provider/model`. Use `pi --list-models` to find identifiers. Provider login remains with Pi. |
 | `autonomy` | `supervised` processes approved tickets; `assisted` also asks before each job. Neither merges. |
-| `test`, `lint` | Trusted shell commands. For Node try `node --test` with a real test suite. An exit code other than zero indicates failure. A successful command alone cannot prove meaningful coverage. |
+| `test`, `lint` | Trusted shell commands. For Node try `node --test --test-reporter=tap`. Test output must contain [passing named cases](../templates/guide.md#what-counts-as-evidence) for every acceptance criterion. Exit code zero alone is insufficient. |
 | `gates` | `active` means configured, `pending` means prerequisites remain, `disabled` means off. Tests must be active before starting a worker. |
 | `retries`, `reviews`, `minutes` | Extra attempts after failed checks, extra attempts after review feedback (0–5 each), and time budget (1–240 minutes). |
 | `release`, `conventions`, `changelog`, `tags`, `autoRelease` | Product policy: `semver`, `calendar`, `existing` or `later`. The worker respects the commit prefix setting. Changelog and tag preferences guide humans and agents; no automatic bump or tagging. The optional GitHub release workflow publishes when a human pushes a `v*` tag. |
@@ -22,4 +22,6 @@ Project workflows take effect after a human commits and pushes them. Active loca
 
 ## Adding a role-specific model
 
-Change only the relevant line under `models`, leaving the other roles intact. For example, replace `reviewer: default` with `reviewer: provider/model` using a real identifier from Pi. Run `./factory doctor` to check credentials before starting another job. Commit the settings once reviewed.
+In Advanced setup, use the same numbered list for all roles. For example, choose `1` for everyone, then `2` for the reviewer. Enter keeps the displayed value; `default` uses Pi's own settings. Type `?` to see the list again. A wrong number repeats only that question.
+
+The YAML file stores names, not menu numbers. To change it manually, edit only the relevant line under `models`, leaving the other roles intact. For example, replace `reviewer: default` with `reviewer: provider/model` using a real identifier from Pi. Run `./factory doctor` to check credentials before starting another job. Commit the settings once reviewed.

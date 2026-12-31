@@ -16,7 +16,54 @@ import { join, resolve } from "node:path";
 import { stringify, parse } from "yaml";
 import { defaults } from "../templates/shared.ts";
 import { generate } from "../src/generate.ts";
+import { activeRules, assess, missingDetails } from "../templates/readiness.ts";
+import { criteria, verifyTests } from "../templates/evidence.ts";
 const base = resolve(".");
+const ticket =
+  "Status: ready-for-agent\nRequirement: REQ-TEMP-1\nGoal: Help travelers convert Celsius to Fahrenheit.\nScope: Celsius input only, no UI.\nDepends-on: none\nVerification: Run the converter and compare the number.\nAC-1: Zero Celsius returns 32 Fahrenheit.";
+
+test("advanced role choices resolve list numbers and retry only invalid answers", (t) => {
+  const f = fixture(t);
+  const answers = [
+    "advanced",
+    "",
+    "",
+    "",
+    "-",
+    "",
+    "yes",
+    "1",
+    "2",
+    "",
+    "99",
+    "wrong",
+    "1",
+    "default",
+    "custom/team/model",
+    ...Array(10).fill(""),
+    "yes",
+    "exit",
+  ];
+  const out = f.cmd(
+    base,
+    "./setup",
+    ["--target", f.root],
+    answers.join("\n") + "\n",
+  );
+  assert.equal(out.match(/Model for developer/g)?.length, 3);
+  assert.equal(out.match(/Model for planner/g)?.length, 1);
+  assert.doesNotMatch(out, /invalid_format|regex/);
+  assert.deepEqual(
+    parse(readFileSync(join(f.root, ".factory/setup.yaml"), "utf8")).models,
+    {
+      analyst: "fake/large",
+      planner: "fake/small",
+      developer: "fake/small",
+      tester: "default",
+      reviewer: "custom/team/model",
+    },
+  );
+});
 function fixture(t: import("node:test").TestContext) {
   const temp = mkdtempSync(join(tmpdir(), "dark-test-")),
     root = join(temp, "app"),
@@ -54,17 +101,22 @@ function fixture(t: import("node:test").TestContext) {
     `#!/bin/sh
 case "$1" in
  --version) echo pi;;
+ --offline) printf 'provider model context\\nfake small 128K\\nfake large 256K\\n';;
  auth) exit 0;;
  *) case "$*" in
- *'coordinator writes'*) echo '${JSON.stringify({
-   files: [
-     { path: "convert.cjs", content: "module.exports = c => c*9/5+32" },
-     {
-       path: "convert.test.cjs",
-       content: 'require("node:assert").equal(require("./convert.cjs")(0),32)',
-     },
-   ],
- })}' ;;
+ *'Definition of Ready review only'*) echo '{"ready":true,"reasons":[]}' ;;
+ *'coordinator writes'*) case "$*" in *DF_7_AC_1*) id=7;; *) id=1;; esac; echo '${JSON.stringify(
+   {
+     files: [
+       { path: "convert.cjs", content: "module.exports = c => c*9/5+32" },
+       {
+         path: "convert.test.cjs",
+         content:
+           'require("node:test")("DF_TICKET_AC_1",()=>require("node:assert").equal(require("./convert.cjs")(0),32))',
+       },
+     ],
+   },
+ )}' | awk -v id="$id" '{gsub(/TICKET/,id);print}' ;;
  *) echo APPROVED;;
  esac;;
 esac\n`,
@@ -101,21 +153,50 @@ esac\n`,
     setup(["--yes"]);
     git("add", ".");
     git("commit", "-m", "initial");
-    writeFileSync(
-      join(root, ".scratch/1.md"),
-      "Status: ready-for-agent\nConvert Celsius to Fahrenheit",
-    );
+    writeFileSync(join(root, ".scratch/1.md"), ticket);
   };
   return { temp, c, root, config, save, setup, git, cmd, prepare };
 }
 test("preview, cancel and guided input never write before approval", (t) => {
   const f = fixture(t);
-  assert.match(f.setup(["--dry-run"]), /Preview only/);
+  const preview = f.setup(["--dry-run"]);
+  assert.match(preview, /Preview only/);
+  assert.ok(
+    preview.includes(`./setup --config '${f.config}' --target '${f.root}'`),
+  );
+  assert.doesNotMatch(preview, /\.\/factory analyse/);
   assert.match(
     f.cmd(base, "./setup", ["--target", f.root], "\n\n\n\n3\n\n\nn\n"),
-    /Cancelled/,
+    /Cancelled[\s\S]*answers were not saved[\s\S]*\.\/setup --target/,
   );
   assert.ok(!existsSync(f.root));
+});
+test("handover explains how to start later and does not offer a premature worker run", (t) => {
+  const f = fixture(t);
+  f.c.test = "";
+  f.c.gates.tests = "pending";
+  f.save();
+  const out = f.cmd(
+    base,
+    "./setup",
+    ["--config", f.config, "--target", f.root],
+    "yes\nexit\n",
+  );
+  assert.match(out, /Try saying:/);
+  assert.match(out, /Choose a test command/);
+  assert.match(out, /guide — Read a worked example/);
+  assert.doesNotMatch(out, /\d+\. work —/);
+  assert.ok(out.includes(`cd '${f.root}'\n  ./factory analyse`));
+  assert.ok(out.includes(`./setup --reconfigure '${f.root}'`));
+});
+test("ticket intake explains local approval and gives non-interactive users a next step", (t) => {
+  const f = fixture(t);
+  f.c.intake = "tickets";
+  f.save();
+  const out = f.setup(["--yes"]);
+  assert.match(out, /\.scratch\/example.md[\s\S]*Status: ready-for-agent/);
+  assert.ok(out.includes(`cd '${f.root}'\n  ./factory guide`));
+  assert.doesNotMatch(out, /What would you like to do now/);
 });
 test("greenfield creates a portable CLI, idempotent and without GitHub", (t) => {
   const f = fixture(t);
@@ -188,7 +269,88 @@ test("credentials missing: explain recovery, avoid starting an agent", (t) => {
   const out = f.setup(["--yes"], 2);
   assert.match(out, /\/login and \/model/);
   assert.match(out, /not ready for handover/);
+  assert.ok(out.includes(`cd '${f.root}'\n  ./factory doctor`));
+  assert.match(out, /do not need to repeat the survey/);
   assert.ok(existsSync(join(f.root, "factory")));
+});
+test("readiness requires unique trace IDs and applies enabled project fields only", () => {
+  const rules = activeRules(
+    readFileSync("templates/definition-of-ready.md", "utf8"),
+  );
+  assert.equal(rules.length, 3);
+  const job = { id: "1", body: ticket };
+  assert.deepEqual(missingDetails(job, rules), []);
+  assert.ok(
+    missingDetails({ ...job, body: ticket + "\nAC-1: duplicate" }, rules)
+      .length,
+  );
+  assert.ok(
+    missingDetails(
+      { ...job, body: ticket.replace("REQ-TEMP-1", "<id>") },
+      rules,
+    ).length,
+  );
+  assert.ok(
+    missingDetails(
+      { ...job, body: ticket.replace("Depends-on: none", "Depends-on: 1") },
+      rules,
+    ).length,
+  );
+  assert.throws(() => assess('{"ready":true,"reasons":["missing scope"]}'));
+});
+test("ready label cannot bypass a project-specific rule or a negative planner review", (t) => {
+  const f = fixture(t);
+  f.prepare();
+  const policy = join(f.root, ".factory/definition-of-ready.md");
+  writeFileSync(
+    policy,
+    readFileSync(policy, "utf8") +
+      "\n- [x] Tenant isolation: Describe data boundaries.\n",
+  );
+  f.git("add", policy);
+  f.git("commit", "-m", "extend policy");
+  const path = join(f.root, ".scratch/1.md");
+  const first = f.cmd(f.root, "./factory", ["work"]);
+  assert.match(first, /Tenant isolation/);
+  assert.match(readFileSync(path, "utf8"), /^Status: needs-info/);
+  writeFileSync(
+    path,
+    ticket +
+      "\nTenant isolation: Not applicable because there is no data store.",
+  );
+  const pi = join(f.temp, "pi");
+  writeFileSync(
+    pi,
+    readFileSync(pi, "utf8").replace(
+      '{"ready":true,"reasons":[]}',
+      '{"ready":false,"reasons":["Clarify rounding"]}',
+    ),
+  );
+  assert.match(f.cmd(f.root, "./factory", ["work"]), /Clarify rounding/);
+  assert.match(readFileSync(path, "utf8"), /^Status: needs-info/);
+  assert.doesNotMatch(f.git("branch", "--list"), /factory\//);
+});
+test("evidence requires a unique explicit pass per criterion, not a skipped or unrelated test", () => {
+  const required = criteria({
+    id: "1",
+    body: ticket + "\nAC-2: Negative inputs work.",
+  });
+  const verify = (text: string) =>
+    verifyTests(required, text, () => "convert.test.cjs");
+  const first = "ok 1 - DF_1_AC_1\n";
+  for (const row of [
+    "",
+    "not ok 2 - DF_1_AC_2",
+    "ok 2 - DF_1_AC_2 # SKIP",
+    "ok 2 - DF_1_AC_20",
+    "ok 2 - DF_1_AC_2 # TODO",
+    "✔ DF_1_AC_2\n✔ DF_1_AC_2",
+  ])
+    assert.throws(() => verify(first + row), /DF_1_AC_2/);
+  assert.equal(
+    verify(first + "test_converter.py::test_DF_1_AC_2 PASSED [100%]").length,
+    2,
+  );
 });
 const isolation =
   spawnSync("bwrap", ["--unshare-all", "--ro-bind", "/", "/", "true"])
@@ -231,10 +393,23 @@ test(
       readFileSync(join(f.temp, "label"), "utf8").trim(),
       "in-review",
     );
-    assert.doesNotMatch(
-      readFileSync(join(f.temp, "gh.log"), "utf8"),
-      /pr merge/,
+    const log = readFileSync(join(f.temp, "gh.log"), "utf8");
+    assert.doesNotMatch(log, /pr merge/);
+    const reports = join(f.root, ".factory/reports");
+    const dir = join(reports, readdirSync(reports)[0]);
+    const result = JSON.parse(readFileSync(join(dir, "result.json"), "utf8"));
+    assert.equal(result.pr, "https://github.com/example/trial/pull/42");
+    assert.equal(result.commit, f.git("rev-parse", result.branch).trim());
+    assert.equal(
+      result.evidence.tree,
+      f.git("rev-parse", result.commit + "^{tree}").trim(),
     );
+    assert.ok(log.includes(readFileSync(join(dir, "evidence.md"), "utf8")));
+    assert.match(
+      log,
+      /Closes #7[\s\S]*REQ-TEMP-1[\s\S]*AC-1.*DF_7_AC_1.*convert.test.cjs.*PASS/,
+    );
+    assert.ok(log.includes("/commit/" + result.commit));
   },
 );
 test(
@@ -244,10 +419,7 @@ test(
     const f = fixture(t);
     f.prepare();
     const path = join(f.root, ".scratch/1.md");
-    writeFileSync(
-      path,
-      "Status: ready-for-agent\nDepends-on: 2\nConvert Celsius",
-    );
+    writeFileSync(path, ticket.replace("Depends-on: none", "Depends-on: 2"));
     assert.match(f.cmd(f.root, "./factory", ["work"]), /No approved/);
     writeFileSync(join(f.root, ".scratch/2.md"), "Status: done\n");
     assert.match(
@@ -258,6 +430,28 @@ test(
     assert.ok(!existsSync(join(f.root, "convert.cjs")));
     assert.match(f.git("branch", "--list"), /factory\/issue-1/);
     assert.equal(readdirSync(join(f.root, ".factory/reports")).length, 1);
+  },
+);
+test(
+  "an unrelated green test run cannot create a proposal",
+  { skip: !isolation },
+  (t) => {
+    const f = fixture(t);
+    f.c.test = "true";
+    f.save();
+    f.prepare();
+    assert.match(
+      f.cmd(f.root, "./factory", ["work"], "", 1),
+      /Expected exactly one passing test/,
+    );
+    assert.match(
+      readFileSync(join(f.root, ".scratch/1.md"), "utf8"),
+      /^Status: blocked/,
+    );
+    const reports = join(f.root, ".factory/reports");
+    assert.ok(
+      !existsSync(join(reports, readdirSync(reports)[0], "evidence.md")),
+    );
   },
 );
 test(

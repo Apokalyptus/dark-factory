@@ -4,9 +4,11 @@ Prepare an independent software project with Pi, Herdr and Matt Pocock's skills.
 
 ## First try: a private folder on your computer
 
-You need Linux, Git and [Node.js 24 LTS or newer](https://nodejs.org/) with npm. Open a terminal in this checkout. Enter one line at a time:
+You need Linux, Git and [Node.js 24 LTS or newer](https://nodejs.org/) with npm. Open a terminal and enter one line at a time. If you already have this checkout, start with `./setup` in its folder.
 
 ```sh
+git clone https://github.com/Apokalyptus/dark-factory.git
+cd dark-factory
 ./setup
 ```
 
@@ -24,6 +26,8 @@ On the first run, allow npm to download the builder's pinned dependencies. These
 | Test | Leave blank for a new app | You can discuss the idea immediately. No worker starts until you choose a real check. |
 | Apply | Read the summary first, then `yes` | Writes the listed files and initializes Git if needed. No automatic commit or push. |
 
+**What happens after the survey?** A preview (`--dry-run`) shows a command to restart without preview mode. After installation, choose `analyse` if you have an idea, `plan` if you have an approved written specification, or `guide` for a worked example without AI charges. `cockpit` opens a Herdr terminal workspace; it does not start a job. `work` appears only after basic worker prerequisites are met. Choose `exit` to leave with commands for resuming later. Your terminal stays in the builder folder, so copy the printed `cd` line first.
+
 **If you see “not ready”**, the files are still there. Go to the project and run `pi`. Use `/login` to sign in with your provider, then `/model` to select an available model. Exit Pi. The builder never needs your password or API key. Start a fresh conversation:
 
 ```sh
@@ -33,6 +37,12 @@ cd ../my-first-project
 ```
 
 Try: *“I need a temperature converter. I have never built software before. Ask me one question at a time and show an example of a good answer.”* Ask for a written specification. If it looks right, save it and run `./factory plan`. Run `./factory guide` to learn how to approve a ticket and inspect the result. See the [complete walkthrough](templates/guide.md) before approving work.
+
+## From requirement to pull request
+
+Use the [example ticket](templates/ticket.md) and customize the [Definition of Ready](templates/definition-of-ready.md) in the generated `.factory/` folder. Human approval alone does not start implementation: the worker checks the required fields, dependencies and content. Incomplete tickets return to `needs-info` with an explanation.
+
+Each acceptance criterion needs its own named, passing test. The worker refuses to publish a change based only on an exit code. The PR links the requirement, exact tested commit and test files. See [supported test output and examples](templates/guide.md#what-counts-as-evidence) before choosing a test command.
 
 ## Existing project or team
 

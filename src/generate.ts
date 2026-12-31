@@ -7,9 +7,9 @@ export const version = JSON.parse(readFileSync("package.json", "utf8")).version;
 export const revision = "558baad362af1352fb24c7998d758ba15ed8d581";
 const rolesText = {
   analyst:
-    "Use grilling and domain-modeling to clarify the idea, then to-spec. Wait for human approval before handing off to planning.",
+    "Use grilling and domain-modeling to clarify the idea, then to-spec. Assign a stable requirement ID (e.g. REQ-42) to each need. Wait for human approval before handing off to planning.",
   planner:
-    "Use to-tickets and triage. Break approved specs into independently testable jobs with acceptance criteria. Leave new tickets in needs-triage until explicitly approved.",
+    "Use to-tickets and triage. Read .factory/definition-of-ready.md and .factory/ticket-example.md. Preserve the approved Requirement ID and give each observable outcome a stable AC number. Include all active fields. Leave new tickets in needs-triage until explicitly approved.",
   developer:
     "Use implement and tdd. Write a failing test, implement the smallest fix, then refactor. Do not mask failures.",
   tester:
@@ -29,15 +29,20 @@ export function generate(root: string, c: Config) {
       write: false,
       legalComments: "inline",
     }).outputFiles[0].text,
+    ".factory/definition-of-ready.md": readFileSync(
+      "templates/definition-of-ready.md",
+      "utf8",
+    ),
+    ".factory/ticket-example.md": readFileSync("templates/ticket.md", "utf8"),
     ".factory/README.md": readFileSync("templates/guide.md", "utf8"),
     "AGENTS.md":
-      "# Project assistants\n\nRead .factory/setup.yaml for roles, release policy and commands. Before planning or working on tickets read docs/agents/issue-tracker.md and docs/agents/triage-labels.md. For domain decisions read docs/agents/domain.md. Never merge, deploy or publish secrets.\n",
+      "# Project assistants\n\nRead .factory/setup.yaml for roles, release policy and commands. Before planning or working on tickets read .factory/definition-of-ready.md, .factory/ticket-example.md, docs/agents/issue-tracker.md and docs/agents/triage-labels.md. For domain decisions read docs/agents/domain.md. Never merge, deploy or publish secrets.\n",
     "docs/agents/domain.md":
       "Record business terms in GLOSSARY.md and important decisions under docs/adr/. Keep implementation out of the glossary.\n",
     "docs/agents/issue-tracker.md":
       c.tracker === "github"
         ? "Use GitHub Issues via gh. Use labels from triage-labels.md. List prerequisites as `Depends-on: 12, 14` in the description.\n"
-        : "Use .scratch/<numeric-id>.md. First line: `Status: needs-triage`. Optional second line: `Depends-on: 12, 14`. Then the requirement and acceptance criteria. See .factory/README.md.\n",
+        : "Use .scratch/<numeric-id>.md. First line: `Status: needs-triage`. Use the fields in .factory/ticket-example.md, including `Depends-on: none` or a list of IDs. See .factory/README.md.\n",
     "docs/agents/triage-labels.md":
       "Use needs-triage, needs-info, ready-for-human, ready-for-agent or wontfix. Only a human approves ready-for-agent. Worker states: in-progress, blocked, in-review. Mark done after manual merge.\n",
     ".factory/.gitignore": "reports/\nrun.lock\n",
@@ -45,7 +50,10 @@ export function generate(root: string, c: Config) {
   for (const r of roles) files[`.factory/agents/${r}.md`] = rolesText[r] + "\n";
   if (c.tracker === "markdown")
     files[".scratch/example.md"] =
-      "Status: needs-triage\n\n# Convert temperatures\nGiven 0 Celsius, the CLI prints 32 Fahrenheit. Test negative and decimal inputs.\n";
+      "Status: needs-triage\n\n" + files[".factory/ticket-example.md"];
+  else
+    files[".github/ISSUE_TEMPLATE/factory.md"] =
+      "---\nname: Factory ticket\nabout: Describe a testable requirement for review\n---\n\nRequirement: <stable ID>\nGoal: <user and benefit>\nScope: <included and excluded>\nDepends-on: none\nVerification: <how to test>\nAC-1: <observable outcome>\n\n<!-- Add active project fields from .factory/definition-of-ready.md. Request human approval. -->\n";
   if (c.repository !== "local") {
     const workflows = ".github/workflows/";
     const workflow = (

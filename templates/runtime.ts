@@ -13,6 +13,23 @@ import { createInterface } from "node:readline/promises";
 import { parse } from "yaml";
 import { z } from "zod";
 import {
+  activeRules,
+  assess,
+  dependencies,
+  missingDetails,
+  policyFile,
+  readinessPrompt,
+} from "./readiness.ts";
+import {
+  criteria,
+  digest,
+  requirement,
+  traceMarkdown,
+  verifyTests,
+  type Evidence,
+  type Job,
+} from "./evidence.ts";
+import {
   schema,
   skill,
   output,
@@ -89,7 +106,13 @@ function doctor() {
   if (errors.length) throw Error(errors.join("\n"));
   console.log("Ready for analysis. No AI request was sent.");
 }
-function exec(dir: string, cmd: string, args: string[], timeout = 60000) {
+function exec(
+  dir: string,
+  cmd: string,
+  args: string[],
+  timeout = 60000,
+  raw = false,
+) {
   const p = spawnSync(cmd, args, {
     cwd: dir,
     timeout,
@@ -102,22 +125,25 @@ function exec(dir: string, cmd: string, args: string[], timeout = 60000) {
     throw Error(
       `${cmd} ${args[0]} failed: ${p.error?.message || p.stderr?.slice(-1500) || p.stdout?.slice(-1500) || p.status}`,
     );
-  return p.stdout.trim();
+  return raw ? p.stdout : p.stdout.trim();
 }
 const git = (dir: string, ...args: string[]) => exec(dir, "git", args);
 const gh = (...args: string[]) =>
   exec(root, "gh", [...args, "--repo", remote!]);
-type Job = { id: string; body: string; path?: string };
-function dependencies(body: string) {
-  const line = body.split("\n").find((l) => /^Depends-on:/i.test(l));
-  if (!line) return [];
-  const ids = line
-    .slice(11)
-    .split(",")
-    .map((s) => s.trim().replace(/^#/, ""));
-  if (!ids.every((n) => /^\d+$/.test(n)))
-    throw Error("Expected Depends-on: 2, 3");
-  return ids;
+function unblocked(job: Job) {
+  const ids = dependencies(job);
+  if (ids.includes(job.id)) return true; // readiness explains self-references
+  return ids.every((id) => {
+    if (!job.path)
+      return (
+        gh("issue", "view", id, "--json", "state", "--jq", ".state") ===
+        "CLOSED"
+      );
+    const path = `.scratch/${id}.md`;
+    return (
+      existsSync(path) && /^Status: done\s*$/.test(read(path).split("\n")[0])
+    );
+  });
 }
 function queue(): Job[] {
   if (config.tracker === "github") {
@@ -137,14 +163,8 @@ function queue(): Job[] {
         ),
       );
     return issues
-      .filter((i) =>
-        dependencies(i.body).every(
-          (n) =>
-            gh("issue", "view", n, "--json", "state", "--jq", ".state") ===
-            "CLOSED",
-        ),
-      )
-      .map((i) => ({ id: String(i.number), body: i.title + "\n" + i.body }));
+      .map((i) => ({ id: String(i.number), body: i.title + "\n" + i.body }))
+      .filter(unblocked);
   }
   if (!existsSync(".scratch")) return [];
   return readdirSync(".scratch")
@@ -155,18 +175,13 @@ function queue(): Job[] {
       if (!lstatSync(path).isFile())
         throw Error("Expected regular ticket file");
       const body = read(path);
-      return /^Status: ready-for-agent\s*\n/.test(body) &&
-        dependencies(body).every((id) => {
-          const p = `.scratch/${id}.md`;
-          return (
-            existsSync(p) && /^Status: done\s*$/m.test(read(p).split("\n")[0])
-          );
-        })
+      return /^Status: ready-for-agent\s*\n/.test(body)
         ? [{ path, id: parseInt(f).toString(), body }]
         : [];
-    });
+    })
+    .filter(unblocked);
 }
-function state(job: Job, from: string, to: string) {
+function state(job: Job, from: string, to?: string) {
   if (job.path) {
     const current = read(job.path);
     if (
@@ -174,6 +189,7 @@ function state(job: Job, from: string, to: string) {
       job.body.replace(/^Status: ready-for-agent/, "Status: " + from)
     )
       throw Error("Ticket changed; inspect it before continuing.");
+    if (!to) return;
     writeFileSync(
       job.path,
       current.replace("Status: " + from, "Status: " + to),
@@ -189,6 +205,7 @@ function state(job: Job, from: string, to: string) {
     !issue.labels.some((l: { name: string }) => l.name === from)
   )
     throw Error("Ticket changed; inspect it before continuing.");
+  if (!to) return;
   const label = probe(root, "gh", "label", "create", to, "--repo", remote!);
   if (label.status !== 0 && !label.stderr.includes("already exists"))
     throw Error(label.stderr);
@@ -209,7 +226,7 @@ function check(dir: string, command: string, timeout: number) {
   const mounts = ["/usr", "/lib", "/lib64", "/bin"]
     .filter(existsSync)
     .flatMap((p) => ["--ro-bind", p, p]);
-  exec(
+  return exec(
     dir,
     "bwrap",
     [
@@ -243,6 +260,7 @@ function check(dir: string, command: string, timeout: number) {
       command,
     ],
     timeout,
+    true,
   );
 }
 function apply(dir: string, answer: string) {
@@ -267,6 +285,59 @@ function apply(dir: string, answer: string) {
     git(dir, "add", "--", f.path);
   }
 }
+function ready(job: Job, report: string, timeout: number) {
+  const policy = read(policyFile);
+  const rules = activeRules(policy);
+  let reasons = missingDetails(job, rules);
+  const reviewed = !reasons.length;
+  if (reviewed) {
+    console.log(`Ticket ${job.id}: checking Definition of Ready with planner`);
+    reasons = assess(
+      exec(
+        root,
+        "pi",
+        [
+          "--no-session",
+          "--no-context-files",
+          "--no-extensions",
+          "--no-mcp",
+          "--no-skills",
+          "--no-tools",
+          ...modelArgs("planner"),
+          "-p",
+          "--",
+          readinessPrompt(job, rules),
+        ],
+        timeout,
+      ),
+    );
+  }
+  if (read(policyFile) !== policy)
+    throw Error("Readiness policy changed. Retry with the updated policy.");
+  const record = {
+    ticket: job.id,
+    policyHash: digest(policy),
+    ticketHash: digest(job.body),
+    reviewed,
+    rules,
+    reasons,
+    ready: !reasons.length,
+  };
+  writeFileSync(
+    join(report, "readiness.json"),
+    JSON.stringify(record, null, 2),
+  );
+  if (reasons.length) {
+    state(job, "ready-for-agent", "needs-info");
+    const message = `Ticket ${job.id}: needs-info — Definition of Ready not met. No implementation started.\n${reasons.map((r) => "- " + r).join("\n")}\nUpdate the ticket, then approve it again. Report: ${report}`;
+    writeFileSync(join(report, "summary.md"), message);
+    console.log(message);
+    return false;
+  }
+  if (!unblocked(job))
+    throw Error("A dependency reopened. Ticket not started.");
+  return true;
+}
 async function processJob(job: Job) {
   const start = Date.now(),
     key = `${start}-${job.id}`,
@@ -275,8 +346,15 @@ async function processJob(job: Job) {
     report = join(".factory/reports", key);
   const base = git(root, "branch", "--show-current");
   if (!base) throw Error("Check out a named branch first.");
+  mkdirSync(report, { recursive: true });
+  if (!ready(job, report, config.minutes * 60000)) return;
   const result = {
     ticket: job.id,
+    source: job.path ?? `https://github.com/${remote}/issues/${job.id}`,
+    requirement: requirement(job),
+    approvedTicketHash: digest(job.body),
+    commit: "",
+    evidence: undefined as Evidence | undefined,
     branch,
     worktree: dir,
     models: config.models,
@@ -311,9 +389,14 @@ async function processJob(job: Job) {
       ],
       remaining(),
     );
-  mkdirSync(report, { recursive: true });
+  remaining();
   state(job, "ready-for-agent", "in-progress");
   try {
+    writeFileSync(join(report, "requirement.md"), job.body);
+    const required = criteria(job);
+    const testContract = required
+      .map((item) => `${item.id}: ${item.description} → ${item.test}`)
+      .join("\n");
     git(root, "worktree", "add", "-b", branch, dir, "HEAD");
     let feedback = "",
       failed = 0,
@@ -324,20 +407,46 @@ async function processJob(job: Job) {
         dir,
         ai(
           "developer",
-          `You have read-only tools. The coordinator writes your answer. Return ONLY raw JSON {"files":[{"path":"relative/file","content":"entire file text"}]}. No markdown. No dot paths, secrets, or automation changes. Test command: ${config.test}. ${feedback}`,
+          `You have read-only tools. The coordinator writes your answer. Return ONLY raw JSON {"files":[{"path":"relative/file","content":"entire file text"}]}. No markdown. No dot paths, secrets, or automation changes. Test command: ${config.test}. For each criterion, add a real behavioral test with the exact name after the arrow (pytest: prefix test_). Include each literal name in one test source only. Do not print fake pass records.\n${testContract}\n${feedback}`,
         ),
       );
       const diff = git(dir, "diff", "--cached", "--no-ext-diff");
       if (!diff || Buffer.byteLength(diff) > 70000)
         throw Error("Diff empty or too large. Split this ticket.");
       const tree = git(dir, "write-tree");
+      let evidence: Evidence;
       try {
-        for (const cmd of [
-          config.test,
-          ...(config.gates.lint === "active" ? [config.lint] : []),
-        ]) {
-          check(dir, cmd, remaining());
-          result.tests.push(cmd + " passed");
+        const started = Date.now();
+        const stdout = check(dir, config.test, remaining());
+        evidence = {
+          tree,
+          command: config.test,
+          at: new Date(started).toISOString(),
+          durationMs: Date.now() - started,
+          outputHash: digest(stdout),
+          cases: verifyTests(required, stdout, (name) => {
+            const paths = probe(
+              dir,
+              "git",
+              "grep",
+              "--cached",
+              "-I",
+              "-l",
+              "-z",
+              "-E",
+              `(^|[^[:alnum:]_])(test_)?${name}([^[:alnum:]_]|$)`,
+              "--",
+              ".",
+              ":(exclude)*.md",
+              ":(exclude).factory/**",
+            );
+            return paths.status === 0 ? paths.stdout.replace(/\0$/, "") : "";
+          }),
+        };
+        result.tests.push(config.test + " passed");
+        if (config.gates.lint === "active") {
+          check(dir, config.lint, remaining());
+          result.tests.push(config.lint + " passed");
         }
       } catch (e) {
         feedback = String(e);
@@ -347,13 +456,16 @@ async function processJob(job: Job) {
       }
       if (tree !== git(dir, "write-tree") || git(dir, "diff", "--name-only"))
         throw Error("Tests changed tracked files; inspect the worktree.");
-      const instruction = `Inspect the following staged diff; automated checks passed. Reply with exactly APPROVED or give reasons for rejection.\n${diff}`;
+      const instruction = `Inspect the staged diff and these passing tests. Verify each test actually exercises the corresponding feature and asserts the expected outcome. Reject missing coverage, unrelated or vacuous assertions and simulated test output. Reply with exactly APPROVED or give reasons for rejection.\n${JSON.stringify(evidence.cases)}\n${diff}`;
       for (const role of ["tester", "reviewer"] as const) {
         feedback = ai(role, instruction);
         result.reviews.push(`${role}: ${feedback}`);
         if (feedback !== "APPROVED") break;
       }
-      if (feedback === "APPROVED") break;
+      if (feedback === "APPROVED") {
+        result.evidence = evidence;
+        break;
+      }
       if (++rejected > config.reviews)
         throw Error("Review limit reached. See report.");
     }
@@ -362,8 +474,21 @@ async function processJob(job: Job) {
       dir,
       "commit",
       "-m",
-      `${config.conventions ? "feat: " : ""}implement ticket ${job.id}`,
+      `${config.conventions ? "feat: " : ""}implement ${result.requirement} (${job.path ?? "#" + job.id})`,
     );
+    result.commit = git(dir, "rev-parse", "HEAD");
+    if (git(dir, "rev-parse", "HEAD^{tree}") !== result.evidence.tree)
+      throw Error(
+        "Committed content differs from the tested tree. Refusing publication.",
+      );
+    state(job, "in-progress");
+    const body = traceMarkdown(
+      job,
+      result.commit,
+      result.evidence,
+      online ? remote : undefined,
+    );
+    writeFileSync(join(report, "evidence.md"), body);
     if (online) {
       if (
         github(dir) !== remote ||
@@ -382,7 +507,7 @@ async function processJob(job: Job) {
         "--title",
         `Implement ticket ${job.id}`,
         "--body",
-        `${job.path ? "Local ticket " : "Closes #"}${job.id}. Tests and independent review passed.`,
+        body,
       );
     }
     state(job, "in-progress", "in-review");
@@ -402,7 +527,7 @@ async function processJob(job: Job) {
     writeFileSync(join(report, "result.json"), JSON.stringify(result, null, 2));
     writeFileSync(
       join(report, "summary.md"),
-      `# Ticket ${job.id}: ${result.status}\n\n${branch} ${result.pr}\n\n${result.tests.join("\n")}\n\n${result.reviews.join("\n")}\n\n${result.error}\n\n${result.seconds}s. ${result.error ? "Inspect the worktree before retrying." : "Review and merge manually."}\n`,
+      `# Ticket ${job.id}: ${result.status}\n\n${branch} ${result.pr}\n\n${result.commit ? `Commit: ${result.commit}` : ""}\n\n${existsSync(join(report, "evidence.md")) ? "[Requirement and test evidence](evidence.md)" : ""}\n\n${result.tests.join("\n")}\n\n${result.reviews.join("\n")}\n\n${result.error}\n\n${result.seconds}s. ${result.error ? "Inspect the worktree before retrying." : "Review and merge manually."}\n`,
     );
     console.log("Report:", report);
   }
@@ -421,7 +546,8 @@ async function work(mode = "--once") {
   if (
     !output(root, "git", "rev-parse", "--verify", "HEAD") ||
     git(root, "status", "--porcelain", "--untracked-files=no") ||
-    !output(root, "git", "ls-files", ".factory/setup.yaml")
+    !output(root, "git", "ls-files", ".factory/setup.yaml") ||
+    !output(root, "git", "ls-files", policyFile)
   )
     throw Error(
       "Commit the project and factory settings first. See ./factory guide step 4.",

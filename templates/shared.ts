@@ -28,7 +28,12 @@ export const profile = [
   "improve-codebase-architecture",
 ];
 const gate = z.enum(["active", "pending", "disabled"]);
-const model = z.string().regex(/^(default|[\w.-]+\/[\w.:/-]+)$/);
+export const model = z
+  .string()
+  .regex(
+    /^(default|[\w.-]+\/[\w.:/-]+)$/,
+    "Use default or a full provider/model name, not a menu number.",
+  );
 export const schema = z
   .strictObject({
     schema: z.literal(1),
