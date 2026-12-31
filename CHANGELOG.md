@@ -13,6 +13,8 @@ This project follows Semantic Versioning. Release notes use Keep a Changelog cat
 - Guided model selection, recovery instructions and project-specific next steps.
 - Extensible Definition of Ready, pre-implementation planner checks and `needs-info` feedback.
 - Requirement IDs, per-criterion test evidence and links to the tested commit in PRs and local reports.
+- Branch sanity guard (`./factory sanity`), safe fast-forward, duplicate branch/PR prevention and verified post-merge cleanup (`./factory cleanup [--dry-run]`).
+- Builder CI workflow (`.github/workflows/builder.yml`) running type checks and isolated tests on pull requests.
 
 ### Changed
 

@@ -323,13 +323,18 @@ async function main() {
       files[name],
       !!v.reconfigure && existsSync(join(root, name)),
     );
-  if (changes.length || !old)
+  if (
+    changes.length ||
+    !old ||
+    (online && v.reconfigure && old.repository !== github(root))
+  )
     save(
       manifest,
       stringify({
         schema: 1,
         blueprint_version: version,
         builder_version: version,
+        repository: online ? github(root) : undefined,
         revision:
           output(process.cwd(), "git", "rev-parse", "HEAD") || "development",
         skill_source: revision,
