@@ -1,4 +1,5 @@
 node_modules/
 .factory/reports/
 .factory/run.lock
+.factory/cockpit.json
 .env

@@ -30,6 +30,7 @@ flowchart LR
 | `src/setup.ts` | Plan, conflict checks, tool installation, Git initialization, GitHub provisioning, writing, handover. |
 | `src/generate.ts` | Map a validated configuration to files. Bundle TypeScript with its dependencies into a standalone Node CLI. |
 | `templates/runtime.ts` | Instance commands and worker state transitions. No calls back to the builder. |
+| `templates/cockpit.ts` | Idempotent Herdr project workspace, per-agent tabs, `./factory status` and best-effort live status reporting. |
 | `templates/guide.md` | Copied into each project as `.factory/README.md`. |
 
 `factory` is the project entry point. `.factory/setup.yaml` is the only settings file. Role instructions live in `.factory/agents/`. The project owns all these files. Changing a role prompt does not require rebuilding. To change the state machine, edit the runtime template, test and generate into a separate checkout for comparison. Add new settings at the schema, defaults, survey, consumer and tests together.

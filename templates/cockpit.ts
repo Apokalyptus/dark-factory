@@ -1,0 +1,273 @@
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, join } from "node:path";
+import { z } from "zod";
+import { probe, roles, run, type Role } from "./shared.ts";
+
+export const cockpitFile = ".factory/cockpit.json";
+export const cockpitTabs = ["overview", ...roles] as const;
+export type AgentState = "idle" | "working" | "blocked" | "unknown";
+
+const stateSchema = z.object({
+  workspaceId: z.string().min(1),
+  label: z.string().min(1),
+  panes: z.record(z.string(), z.string()),
+});
+export type CockpitState = z.infer<typeof stateSchema>;
+
+function herdrJson<T>(root: string, ...args: string[]): T {
+  const p = probe(root, "herdr", ...args);
+  if (p.status !== 0)
+    throw Error(
+      `herdr ${args[0] ?? ""} failed: ${p.stderr?.trim() || p.stdout?.trim() || p.status}`,
+    );
+  return JSON.parse(p.stdout) as T;
+}
+
+export function herdrRunning(root: string): boolean {
+  const p = probe(root, "herdr", "status", "server");
+  return p.status === 0 && /status:\s*running/i.test(p.stdout);
+}
+
+export function loadCockpit(root: string): CockpitState | null {
+  const path = join(root, cockpitFile);
+  if (!existsSync(path)) return null;
+  try {
+    const parsed = stateSchema.safeParse(
+      JSON.parse(readFileSync(path, "utf8")),
+    );
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+export function openCockpit(root: string): CockpitState | null {
+  if (!herdrRunning(root)) {
+    console.log(
+      "Herdr server is not running yet. Launching Herdr now — once open, run ./factory cockpit again inside your project to create the workspace and agent tabs.",
+    );
+    run(root, "herdr");
+    return null;
+  }
+
+  const project = basename(root);
+  const label = `factory: ${project}`;
+  const listed = herdrJson<{
+    result: { workspaces: { workspace_id: string; label?: string }[] };
+  }>(root, "workspace", "list");
+  let workspaceId = listed.result.workspaces.find(
+    (w) => w.label === label,
+  )?.workspace_id;
+
+  const panes: Record<string, string> = {};
+  if (!workspaceId) {
+    const created = herdrJson<{
+      result: {
+        workspace: { workspace_id: string };
+        tab: { tab_id: string };
+        root_pane: { pane_id: string };
+      };
+    }>(root, "workspace", "create", "--cwd", root, "--label", label, "--focus");
+    workspaceId = created.result.workspace.workspace_id;
+    probe(
+      root,
+      "herdr",
+      "tab",
+      "rename",
+      created.result.tab.tab_id,
+      "overview",
+    );
+    panes.overview = created.result.root_pane.pane_id;
+  } else {
+    probe(root, "herdr", "workspace", "focus", workspaceId);
+  }
+
+  const tabs = herdrJson<{
+    result: { tabs: { tab_id: string; label?: string }[] };
+  }>(root, "tab", "list", "--workspace", workspaceId).result.tabs;
+  const existingPanes = herdrJson<{
+    result: { panes: { pane_id: string; tab_id: string }[] };
+  }>(root, "pane", "list", "--workspace", workspaceId).result.panes;
+
+  for (const tab of tabs) {
+    if (!tab.label) continue;
+    const pane = existingPanes.find((p) => p.tab_id === tab.tab_id);
+    if (pane && !panes[tab.label]) panes[tab.label] = pane.pane_id;
+  }
+
+  for (const name of cockpitTabs) {
+    if (panes[name]) continue;
+    const created = herdrJson<{
+      result: { tab: { tab_id: string }; root_pane: { pane_id: string } };
+    }>(
+      root,
+      "tab",
+      "create",
+      "--workspace",
+      workspaceId,
+      "--cwd",
+      root,
+      "--label",
+      name,
+      "--no-focus",
+    );
+    panes[name] = created.result.root_pane.pane_id;
+  }
+
+  const saved: CockpitState = { workspaceId, label, panes };
+  mkdirSync(join(root, ".factory"), { recursive: true });
+  writeFileSync(join(root, cockpitFile), JSON.stringify(saved, null, 2) + "\n");
+
+  for (const role of roles) {
+    if (!panes[role]) continue;
+    probe(
+      root,
+      "herdr",
+      "pane",
+      "report-agent",
+      "--source",
+      "dark-factory",
+      "--agent",
+      role,
+      "--state",
+      "idle",
+      "--message",
+      "Ready",
+      panes[role],
+    );
+  }
+  probe(
+    root,
+    "herdr",
+    "workspace",
+    "report-metadata",
+    "--source",
+    "dark-factory",
+    "--token",
+    `project=${project}`,
+    "--token",
+    "state=idle",
+    workspaceId,
+  );
+
+  console.log(`Herdr workspace ready: ${label} (${workspaceId})`);
+  console.log(`Tabs: ${cockpitTabs.join(", ")}`);
+  console.log(
+    "Tip: run ./factory status or tail -f .factory/reports/live.log in the overview tab.",
+  );
+  return saved;
+}
+
+export function createReporter(root: string) {
+  const project = basename(root);
+  const liveLog = join(root, ".factory/reports/live.log");
+  let cached: CockpitState | null | undefined;
+  let available: boolean | undefined;
+
+  function activeCockpit(): CockpitState | null {
+    if (cached === undefined) cached = loadCockpit(root);
+    if (!cached) return null;
+    if (available === undefined) available = herdrRunning(root);
+    return available ? cached : null;
+  }
+
+  return {
+    report(role: Role, state: AgentState, message: string, ticket?: string) {
+      try {
+        mkdirSync(join(root, ".factory/reports"), { recursive: true });
+        appendFileSync(
+          liveLog,
+          `${new Date().toISOString()} [${role}] [${state}]${ticket ? ` #${ticket}` : ""} ${message}\n`,
+        );
+      } catch {
+        // Best-effort log; never interrupt work.
+      }
+      const cockpit = activeCockpit();
+      if (!cockpit) return;
+      const paneId = cockpit.panes[role];
+      if (paneId) {
+        probe(
+          root,
+          "herdr",
+          "pane",
+          "report-agent",
+          "--source",
+          "dark-factory",
+          "--agent",
+          role,
+          "--state",
+          state,
+          "--message",
+          message,
+          paneId,
+        );
+      }
+      probe(
+        root,
+        "herdr",
+        "workspace",
+        "report-metadata",
+        "--source",
+        "dark-factory",
+        "--token",
+        `project=${project}`,
+        "--token",
+        `role=${role}`,
+        "--token",
+        `state=${state}`,
+        ...(ticket ? ["--token", `ticket=${ticket}`] : []),
+        cockpit.workspaceId,
+      );
+    },
+  };
+}
+
+export function showStatus(root: string) {
+  const project = basename(root);
+  const running = herdrRunning(root);
+  const cockpit = loadCockpit(root);
+  console.log(`Project: ${project}`);
+  console.log(`Herdr server: ${running ? "running" : "not running"}`);
+  if (cockpit && running) {
+    console.log(`Workspace: ${cockpit.label} (${cockpit.workspaceId})`);
+    try {
+      const panes = herdrJson<{
+        result: {
+          panes: { pane_id: string; agent?: string; agent_status?: string }[];
+        };
+      }>(root, "pane", "list", "--workspace", cockpit.workspaceId).result.panes;
+      for (const role of roles) {
+        const paneId = cockpit.panes[role];
+        const info = panes.find((p) => p.pane_id === paneId);
+        console.log(
+          `  ${role.padEnd(10)} ${info?.agent_status ?? "unknown"} (${paneId ?? "unlinked"})`,
+        );
+      }
+    } catch {
+      console.log(
+        "Workspace not found in Herdr. Run ./factory cockpit to recreate it.",
+      );
+    }
+  } else {
+    console.log(
+      "Run ./factory cockpit to open the project workspace in Herdr.",
+    );
+  }
+  const liveLog = join(root, ".factory/reports/live.log");
+  if (existsSync(liveLog)) {
+    const lines = readFileSync(liveLog, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean);
+    if (lines.length) {
+      console.log("\nRecent activity:");
+      for (const line of lines.slice(-6)) console.log("  " + line);
+    }
+  }
+}

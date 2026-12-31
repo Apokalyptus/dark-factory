@@ -464,7 +464,10 @@ exec "${actualGit}" "$@"\n`,
     const log = readFileSync(join(f.temp, "gh.log"), "utf8");
     assert.doesNotMatch(log, /pr merge/);
     const reports = join(f.root, ".factory/reports");
-    const dir = join(reports, readdirSync(reports)[0]);
+    const dir = join(
+      reports,
+      readdirSync(reports).find((n) => /^\d+-\d+$/.test(n))!,
+    );
     const result = JSON.parse(readFileSync(join(dir, "result.json"), "utf8"));
     assert.equal(result.pr, "https://github.com/example/trial/pull/42");
     assert.equal(result.commit, f.git("rev-parse", result.branch).trim());
@@ -515,7 +518,12 @@ test(
     assert.match(readFileSync(path, "utf8"), /^Status: in-review/);
     assert.ok(!existsSync(join(f.root, "convert.cjs")));
     assert.match(f.git("branch", "--list"), /factory\/issue-1/);
-    assert.equal(readdirSync(join(f.root, ".factory/reports")).length, 1);
+    assert.equal(
+      readdirSync(join(f.root, ".factory/reports")).filter((n) =>
+        /^\d+-\d+$/.test(n),
+      ).length,
+      1,
+    );
     const branch = f.git("branch", "--list", "factory/*").trim();
     f.git("branch", "factory/issue-9-123");
     assert.match(f.cmd(f.root, "./factory", ["cleanup"]), /Keep factory/);
@@ -578,9 +586,8 @@ test(
       /^Status: blocked/,
     );
     const reports = join(f.root, ".factory/reports");
-    assert.ok(
-      !existsSync(join(reports, readdirSync(reports)[0], "evidence.md")),
-    );
+    const runDir = readdirSync(reports).find((n) => /^\d+-\d+$/.test(n))!;
+    assert.ok(!existsSync(join(reports, runDir, "evidence.md")));
   },
 );
 test(
@@ -599,5 +606,77 @@ test(
     assert.match(f.git("worktree", "list"), /factory\/issue-1/);
     f.cmd(f.root, "./factory", ["cleanup"]);
     assert.match(f.git("worktree", "list"), /factory\/issue-1/);
+  },
+);
+test("REQ-HERDR-COCKPIT AC-1 & AC-3: idempotent project workspace, per-agent tabs, gitignore and fallback", (t) => {
+  const f = fixture(t);
+  writeFileSync(join(f.temp, "herdr"), readFileSync("tests/herdr-stub.mjs"), {
+    mode: 0o755,
+  });
+  f.prepare();
+  const first = f.cmd(f.root, "./factory", ["cockpit"]);
+  assert.match(first, /Herdr workspace ready: factory: app \(w1\)/);
+  assert.match(
+    first,
+    /Tabs: overview, analyst, planner, developer, tester, reviewer/,
+  );
+  const saved = JSON.parse(
+    readFileSync(join(f.root, ".factory/cockpit.json"), "utf8"),
+  );
+  assert.equal(saved.workspaceId, "w1");
+  assert.equal(Object.keys(saved.panes).length, 6);
+  // .factory/cockpit.json must be ignored by Git
+  assert.match(f.git("check-ignore", ".factory/cockpit.json"), /cockpit\.json/);
+  // Second run reuses the workspace and creates no duplicate tabs
+  f.cmd(f.root, "./factory", ["cockpit"]);
+  const state = JSON.parse(
+    readFileSync(join(f.temp, "herdr-state.json"), "utf8"),
+  );
+  assert.equal(state.workspaces.length, 1);
+  assert.equal(state.tabs.length, 6);
+  assert.match(
+    f.cmd(f.root, "./factory", ["status"]),
+    /Workspace: factory: app \(w1\)[\s\S]*developer\s+idle/,
+  );
+  // Graceful fallback when Herdr server is stopped
+  state.running = false;
+  writeFileSync(join(f.temp, "herdr-state.json"), JSON.stringify(state));
+  const fallback = f.cmd(f.root, "./factory", ["cockpit"]);
+  assert.match(fallback, /Herdr server is not running yet/);
+  assert.match(fallback, /herdr interactive fallback/);
+});
+test(
+  "REQ-HERDR-COCKPIT AC-2: worker reports live agent states and still succeeds when Herdr is stopped",
+  { skip: !isolation },
+  (t) => {
+    const f = fixture(t);
+    writeFileSync(join(f.temp, "herdr"), readFileSync("tests/herdr-stub.mjs"), {
+      mode: 0o755,
+    });
+    f.prepare();
+    f.cmd(f.root, "./factory", ["cockpit"]);
+    f.cmd(f.root, "./factory", ["work", "--once"]);
+    const log = readFileSync(join(f.temp, "herdr.log"), "utf8");
+    for (const role of ["planner", "developer", "tester", "reviewer"]) {
+      assert.match(
+        log,
+        new RegExp(
+          `pane report-agent --source dark-factory --agent ${role} --state working`,
+        ),
+      );
+      assert.match(
+        log,
+        new RegExp(
+          `pane report-agent --source dark-factory --agent ${role} --state idle`,
+        ),
+      );
+    }
+    assert.match(log, /workspace report-metadata --source dark-factory/);
+    const liveLog = readFileSync(
+      join(f.root, ".factory/reports/live.log"),
+      "utf8",
+    );
+    assert.match(liveLog, /\[developer\] \[working\] #1/);
+    assert.match(liveLog, /\[reviewer\] \[idle\] #1 Approved/);
   },
 );

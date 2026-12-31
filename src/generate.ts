@@ -47,7 +47,7 @@ export function generate(root: string, c: Config) {
         : "Use .scratch/<numeric-id>.md. First line: `Status: needs-triage`. Use the fields in .factory/ticket-example.md, including `Depends-on: none` or a list of IDs. See .factory/README.md.\n",
     "docs/agents/triage-labels.md":
       "Use needs-triage, needs-info, ready-for-human, ready-for-agent or wontfix. Only a human approves ready-for-agent. Worker states: in-progress, blocked, in-review. Mark done after manual merge.\n",
-    ".factory/.gitignore": "reports/\nrun.lock\n",
+    ".factory/.gitignore": "reports/\nrun.lock\ncockpit.json\n",
   };
   for (const r of roles) files[`.factory/agents/${r}.md`] = rolesText[r] + "\n";
   if (c.tracker === "markdown")
