@@ -1,9 +1,30 @@
-# Convert temperatures
+# Convert a Celsius forecast to Fahrenheit
+
+## User need
+
+Goal: A traveler needs to read a local weather forecast in familiar units without going online.
+
+Scope: Convert one Celsius temperature per command. No graphical interface or reverse conversion.
+
+## Acceptance criteria
+
+AC-1: The command converts the freezing point of water correctly.
+
+AC-2: The command accepts negative temperatures and preserves the correct sign.
+
+## Examples
+
+| Input or action | Expected result | Criterion |
+| --- | --- | --- |
+| `node convert.mjs 0` | `32 °F` | AC-1 |
+| `node convert.mjs -40` | `-40 °F` | AC-2 |
+
+## How to verify
+
+Verification: Run each example as a separate CLI test. Check that the command exits successfully and prints exactly the expected value followed by a newline.
+
+## References
 
 Requirement: REQ-TEMP-1
-Goal: A traveler needs to read Celsius forecasts in Fahrenheit.
-Scope: Add one Celsius-to-Fahrenheit CLI command. Do not add a graphical interface or other units.
+
 Depends-on: none
-Verification: Run the CLI with 0 and -40. Compare the printed numbers to 32 and -40 respectively.
-AC-1: Given 0 Celsius, the command prints 32 Fahrenheit.
-AC-2: Given -40 Celsius, the command prints -40 Fahrenheit.
