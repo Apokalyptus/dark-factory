@@ -57,18 +57,21 @@ export function branchGuard(root: string, config: Config) {
     );
   }
   function checkLocal() {
-    const changes = g(
-      "status",
-      "--porcelain=v1",
-      "--untracked-files=all",
-      "-z",
+    const changes = exec(
+      root,
+      "git",
+      ["status", "--porcelain=v1", "--untracked-files=all", "-z"],
+      60000,
+      true,
     ).split("\0");
     const dirty = changes.some(
       (entry) =>
         entry &&
         !(
           config.tracker === "markdown" &&
-          /^\?\? \.scratch\/(?:\d+|example)\.md$/.test(entry)
+          /^(?:\?\? \.scratch\/(?:\d+|example)\.md| M \.scratch\/\d+\.md)$/.test(
+            entry,
+          )
         ),
     );
     assertBranch({

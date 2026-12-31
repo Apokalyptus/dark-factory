@@ -661,22 +661,40 @@ test(
       assert.match(
         log,
         new RegExp(
-          `pane report-agent --source dark-factory --agent ${role} --state working`,
+          `pane report-agent w1:p\\d+ --source dark-factory --agent ${role} --state working`,
         ),
       );
       assert.match(
         log,
         new RegExp(
-          `pane report-agent --source dark-factory --agent ${role} --state idle`,
+          `pane report-agent w1:p\\d+ --source dark-factory --agent ${role} --state idle`,
         ),
       );
     }
-    assert.match(log, /workspace report-metadata --source dark-factory/);
+    assert.match(log, /workspace report-metadata w1 --source dark-factory/);
     const liveLog = readFileSync(
       join(f.root, ".factory/reports/live.log"),
       "utf8",
     );
     assert.match(liveLog, /\[developer\] \[working\] #1/);
     assert.match(liveLog, /\[reviewer\] \[idle\] #1 Approved/);
+  },
+);
+test(
+  "tracked local ticket in .scratch/ does not trip dirty working tree check during worker run",
+  { skip: !isolation },
+  (t) => {
+    const f = fixture(t);
+    f.prepare();
+    f.git("add", ".scratch/1.md");
+    f.git("commit", "-m", "track local ticket");
+    assert.match(
+      f.cmd(f.root, "./factory", ["work", "--once"]),
+      /Review: factory\/issue-1-/,
+    );
+    assert.match(
+      readFileSync(join(f.root, ".scratch/1.md"), "utf8"),
+      /^Status: in-review/,
+    );
   },
 );

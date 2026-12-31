@@ -70,6 +70,10 @@ if (args[0] === "--version") {
     }),
   );
 } else if (cmd === "workspace focus" || cmd === "workspace report-metadata") {
+  if (!args[2] || args[2].startsWith("-")) {
+    process.stderr.write(`unknown option: ${args[3] ?? ""}\n`);
+    process.exit(2);
+  }
   console.log(JSON.stringify({ id: "cli:ok", result: { type: "ok" } }));
 } else if (cmd === "tab list") {
   const wsId = arg("--workspace");
@@ -124,7 +128,11 @@ if (args[0] === "--version") {
     }),
   );
 } else if (cmd === "pane report-agent") {
-  const paneId = args[args.length - 1];
+  const paneId = args[2];
+  if (!paneId || paneId.startsWith("-")) {
+    process.stderr.write(`unknown option: ${args[3] ?? ""}\n`);
+    process.exit(2);
+  }
   const pane = s.panes.find((p) => p.pane_id === paneId);
   if (pane) {
     pane.agent = arg("--agent");
