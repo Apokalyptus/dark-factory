@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -eu
+cd "$(dirname "$0")"
+if ! command -v node >/dev/null || ! node -e 'process.exit(Number(process.versions.node.split(".")[0])>=24?0:1)'; then
+  echo 'First install Node.js 24 LTS or newer from https://nodejs.org, reopen your terminal and run ./setup again.' >&2
+  exit 1
+fi
+if ! command -v git >/dev/null; then echo 'Install Git from https://git-scm.com/downloads first. Git saves snapshots so you can undo changes.'; exit 1; fi
+if [[ ! -d node_modules/esbuild || ! -d node_modules/yaml || ! -d node_modules/zod ]]; then
+  echo 'The survey needs local packages (YAML reader, configuration checks and bundler). No global install.'
+  if [[ ${1:-} != --bootstrap ]]; then
+    read -r -p 'Download locked packages into this builder with npm ci? [y/N] ' answer
+    [[ $answer == y || $answer == Y ]] || exit 1
+  fi
+  npm ci --ignore-scripts
+fi
+if [[ ${1:-} == --bootstrap ]]; then shift; fi
+exec node src/setup.ts "$@"

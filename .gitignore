@@ -1,0 +1,4 @@
+node_modules/
+.factory/reports/
+.factory/run.lock
+.env

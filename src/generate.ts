@@ -1,0 +1,126 @@
+import { buildSync } from "esbuild";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { stringify } from "yaml";
+import { type Config, roles } from "../templates/shared.ts";
+export const version = JSON.parse(readFileSync("package.json", "utf8")).version;
+export const revision = "558baad362af1352fb24c7998d758ba15ed8d581";
+const rolesText = {
+  analyst:
+    "Use grilling and domain-modeling to clarify the idea, then to-spec. Wait for human approval before handing off to planning.",
+  planner:
+    "Use to-tickets and triage. Break approved specs into independently testable jobs with acceptance criteria. Leave new tickets in needs-triage until explicitly approved.",
+  developer:
+    "Use implement and tdd. Write a failing test, implement the smallest fix, then refactor. Do not mask failures.",
+  tester:
+    "Use diagnosing-bugs. Inspect the changes and test coverage against the acceptance criteria. Identify untested behavior.",
+  reviewer:
+    "Use code-review. Independently check both project standards and the ticket. Reject incorrect, unsafe or out-of-scope changes.",
+};
+export function generate(root: string, c: Config) {
+  const files: Record<string, string> = {
+    factory: `#!/bin/sh\nset -eu\ncd "$(dirname "$0")"\nexec node .factory/runtime.cjs "$@"\n`,
+    ".factory/setup.yaml": stringify(c),
+    ".factory/runtime.cjs": buildSync({
+      entryPoints: ["templates/runtime.ts"],
+      bundle: true,
+      platform: "node",
+      target: "node24",
+      write: false,
+      legalComments: "inline",
+    }).outputFiles[0].text,
+    ".factory/README.md": readFileSync("templates/guide.md", "utf8"),
+    "AGENTS.md":
+      "# Project assistants\n\nRead .factory/setup.yaml for roles, release policy and commands. Before planning or working on tickets read docs/agents/issue-tracker.md and docs/agents/triage-labels.md. For domain decisions read docs/agents/domain.md. Never merge, deploy or publish secrets.\n",
+    "docs/agents/domain.md":
+      "Record business terms in GLOSSARY.md and important decisions under docs/adr/. Keep implementation out of the glossary.\n",
+    "docs/agents/issue-tracker.md":
+      c.tracker === "github"
+        ? "Use GitHub Issues via gh. Use labels from triage-labels.md. List prerequisites as `Depends-on: 12, 14` in the description.\n"
+        : "Use .scratch/<numeric-id>.md. First line: `Status: needs-triage`. Optional second line: `Depends-on: 12, 14`. Then the requirement and acceptance criteria. See .factory/README.md.\n",
+    "docs/agents/triage-labels.md":
+      "Use needs-triage, needs-info, ready-for-human, ready-for-agent or wontfix. Only a human approves ready-for-agent. Worker states: in-progress, blocked, in-review. Mark done after manual merge.\n",
+    ".factory/.gitignore": "reports/\nrun.lock\n",
+  };
+  for (const r of roles) files[`.factory/agents/${r}.md`] = rolesText[r] + "\n";
+  if (c.tracker === "markdown")
+    files[".scratch/example.md"] =
+      "Status: needs-triage\n\n# Convert temperatures\nGiven 0 Celsius, the CLI prints 32 Fahrenheit. Test negative and decimal inputs.\n";
+  if (c.repository !== "local") {
+    const workflows = ".github/workflows/";
+    const workflow = (
+      name: string,
+      on: object,
+      steps: object[],
+      permissions: object = { contents: "read" },
+    ) =>
+      stringify({
+        name,
+        on,
+        permissions,
+        jobs: {
+          check: {
+            "runs-on": "ubuntu-latest",
+            steps: [
+              {
+                uses: "actions/checkout@v4",
+                with: { "persist-credentials": false },
+              },
+              ...steps,
+            ],
+          },
+        },
+      });
+    const checks = [
+      ...(c.gates.tests === "active" ? [c.test] : []),
+      ...(c.gates.lint === "active" ? [c.lint] : []),
+    ];
+    if (checks.length && existsSync(join(root, "package-lock.json")))
+      files[workflows + "factory-checks.yml"] = workflow(
+        "Factory checks",
+        { pull_request: {} },
+        [
+          { uses: "actions/setup-node@v4", with: { "node-version": 24 } },
+          { run: "npm ci" },
+          ...checks.map((run) => ({ run })),
+        ],
+      );
+    if (c.gates.dependabot === "active")
+      files[".github/dependabot.yml"] = stringify({
+        version: 2,
+        updates: [
+          {
+            "package-ecosystem": "npm",
+            directory: "/",
+            schedule: { interval: "weekly" },
+          },
+        ],
+      });
+    if (c.gates.codeql === "active")
+      files[workflows + "factory-codeql.yml"] = workflow(
+        "CodeQL",
+        { pull_request: {}, push: { branches: ["main"] } },
+        [
+          {
+            uses: "github/codeql-action/init@v4",
+            with: { languages: "javascript-typescript" },
+          },
+          { uses: "github/codeql-action/analyze@v4" },
+        ],
+        { contents: "read", "security-events": "write" },
+      );
+    if (c.autoRelease)
+      files[workflows + "factory-release.yml"] = workflow(
+        "Release",
+        { push: { tags: ["v*"] } },
+        [
+          {
+            run: 'gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes',
+            env: { GH_TOKEN: "${{ github.token }}" },
+          },
+        ],
+        { contents: "write" },
+      );
+  }
+  return files;
+}
