@@ -8,8 +8,10 @@ export const revision = "558baad362af1352fb24c7998d758ba15ed8d581";
 const rolesText = {
   analyst:
     "Use grilling and domain-modeling to clarify the idea, then to-spec. Assign a stable requirement ID (e.g. REQ-42) to each need. Wait for human approval before handing off to planning.",
-  planner:
-    "Use to-tickets and triage. Read .factory/definition-of-ready.md and .factory/ticket-example.md. Preserve the approved Requirement ID and give each observable outcome a stable AC number. Include all active fields. Leave new tickets in needs-triage until explicitly approved.",
+  planner: `Use to-tickets and triage. Read .factory/definition-of-ready.md and .factory/ticket-example.md.
+Write for a human reviewer. Use a short outcome-focused title and follow the example's Markdown sections. On GitHub put the title in the issue title, not a second time in its body.
+Start with the user's need and scope. Give each observable outcome a stable AC number. Show concrete inputs and expected results in a compact examples table. Keep Verification short: refer to the examples instead of repeating them. Format commands and literal values as inline code.
+Use blank lines between fields. Keep each field on one line with its plain, unformatted label at the start. Preserve the approved Requirement ID, link the specification under References and include all active fields. Leave new tickets in needs-triage until explicitly approved.`,
   developer:
     "Use implement and tdd. Write a failing test, implement the smallest fix, then refactor. Do not mask failures.",
   tester:
@@ -52,8 +54,10 @@ export function generate(root: string, c: Config) {
     files[".scratch/example.md"] =
       "Status: needs-triage\n\n" + files[".factory/ticket-example.md"];
   else
-    files[".github/ISSUE_TEMPLATE/factory.md"] =
-      "---\nname: Factory ticket\nabout: Describe a testable requirement for review\n---\n\nRequirement: <stable ID>\nGoal: <user and benefit>\nScope: <included and excluded>\nDepends-on: none\nVerification: <how to test>\nAC-1: <observable outcome>\n\n<!-- Add active project fields from .factory/definition-of-ready.md. Request human approval. -->\n";
+    files[".github/ISSUE_TEMPLATE/factory.md"] = readFileSync(
+      "templates/github-issue.md",
+      "utf8",
+    );
   if (c.repository !== "local") {
     const workflows = ".github/workflows/";
     const workflow = (

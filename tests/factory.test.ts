@@ -273,6 +273,45 @@ test("credentials missing: explain recovery, avoid starting an agent", (t) => {
   assert.match(out, /do not need to repeat the survey/);
   assert.ok(existsSync(join(f.root, "factory")));
 });
+test("REQ-TICKET-READABILITY AC-1: the local example has readable sections and passes readiness", (t) => {
+  const f = fixture(t);
+  const files = generate(f.root, f.c);
+  const body = files[".scratch/example.md"];
+  assert.match(body, /^Status: needs-triage\n/);
+  assert.match(body, /## User need\n\nGoal: .*\n\nScope: /);
+  assert.match(
+    body,
+    /## Examples\n\n\| Input or action \| Expected result \| Criterion \|/,
+  );
+  const job = { id: "42", body };
+  assert.deepEqual(
+    missingDetails(job, activeRules(files[".factory/definition-of-ready.md"])),
+    [],
+  );
+  assert.deepEqual(
+    criteria(job).map((item) => item.id),
+    ["AC-1", "AC-2"],
+  );
+});
+test("REQ-TICKET-READABILITY AC-2: a filled GitHub template keeps plain fields and passes readiness", (t) => {
+  const f = fixture(t);
+  f.c.repository = "private";
+  f.c.tracker = "github";
+  const files = generate(f.root, f.c);
+  const body = files[".github/ISSUE_TEMPLATE/factory.md"];
+  assert.match(body, /## Acceptance criteria\n\nAC-1: /);
+  assert.match(body, /## How to verify\n\nVerification: /);
+  assert.match(files[".factory/agents/planner.md"], /examples table/);
+  const rules = activeRules(files[".factory/definition-of-ready.md"]);
+  assert.ok(missingDetails({ id: "42", body }, rules).length > 0);
+  const filled = body
+    .replace(/^(Goal|Scope|AC-1|Verification|Requirement): .*$/gm, (_, field) =>
+      ticket.split("\n").find((l) => l.startsWith(field + ":"))!,
+    )
+    .replace("[Concrete example]", "0")
+    .replace("[What the user sees]", "32");
+  assert.deepEqual(missingDetails({ id: "42", body: filled }, rules), []);
+});
 test("readiness requires unique trace IDs and applies enabled project fields only", () => {
   const rules = activeRules(
     readFileSync("templates/definition-of-ready.md", "utf8"),
