@@ -1,0 +1,29 @@
+name: Builder checks
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  builder-tests:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Require Linux test isolation
+        run: |
+          if ! command -v bwrap; then
+            sudo apt-get update
+            sudo apt-get install -y bubblewrap
+          fi
+          bwrap --unshare-all --ro-bind / / true
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm test

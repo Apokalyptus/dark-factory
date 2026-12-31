@@ -391,6 +391,27 @@ test("evidence requires a unique explicit pass per criterion, not a skipped or u
     2,
   );
 });
+test("REQ-BRANCH-SANITY AC-1: halt before checkout for dirty, locked, wrong base or redirected origin", (t) => {
+  const f = fixture(t);
+  f.prepare();
+  const sanity = (status = 1) =>
+    f.cmd(f.root, "./factory", ["sanity"], "", status);
+  assert.match(sanity(0), /Clean base/);
+  f.git("switch", "-c", "topic");
+  assert.match(sanity(), /Expected base branch main/);
+  f.git("switch", "main");
+  writeFileSync(join(f.root, "uncommitted"), "local data");
+  assert.match(sanity(), /dirty/);
+  rmSync(join(f.root, "uncommitted"));
+  writeFileSync(join(f.root, ".git/factory.lock"), "999999");
+  assert.match(sanity(), /Worker lock exists/);
+  rmSync(join(f.root, ".git/factory.lock"));
+  f.c.repository = "existing";
+  f.git("remote", "add", "origin", "https://github.com/example/other.git");
+  writeFileSync(join(f.root, ".factory/setup.yaml"), stringify(f.c));
+  f.git("commit", "-am", "switch repository without setup");
+  assert.match(sanity(), /does not match the setup manifest/);
+});
 const isolation =
   spawnSync("bwrap", ["--unshare-all", "--ro-bind", "/", "/", "true"])
     .status === 0;
@@ -404,7 +425,9 @@ test(
     f.save();
     mkdirSync(f.root);
     f.git("init", "-b", "main");
-    f.git("remote", "add", "origin", "https://github.com/example/trial.git");
+    const bare = join(f.temp, "origin.git");
+    f.git("init", "--bare", "-b", "main", bare);
+    f.git("remote", "add", "origin", bare);
     writeFileSync(join(f.temp, "label"), "ready-for-agent");
     writeFileSync(join(f.temp, "gh"), readFileSync("tests/github-stub.sh"), {
       mode: 0o755,
@@ -414,19 +437,25 @@ test(
     }).stdout.trim();
     writeFileSync(
       join(f.temp, "git"),
-      `#!/bin/sh\nif [ "$1" = push ]; then echo "$*" > "$HOME/push"; exit 0; fi\nexec "${actualGit}" "$@"\n`,
+      `#!/bin/sh
+if [ "$1 $2" = 'remote get-url' ]; then echo https://github.com/example/trial.git; exit 0; fi
+exec "${actualGit}" "$@"\n`,
       { mode: 0o755 },
     );
     f.setup(["--yes"]);
     f.git("add", ".");
     f.git("commit", "-m", "initial");
+    f.git("push", "origin", "main");
+    writeFileSync(join(f.temp, "open"), "");
+    assert.match(f.cmd(f.root, "./factory", ["work"], "", 1), /Duplicate work/);
+    rmSync(join(f.temp, "open"));
     assert.match(
       f.cmd(f.root, "./factory", ["work", "--once"]),
       /trial\/pull\/42/,
     );
     assert.match(
-      readFileSync(join(f.temp, "push"), "utf8"),
-      /^push -u origin factory\/issue-7-/,
+      f.git("ls-remote", "--heads", "origin"),
+      /refs\/heads\/factory\/issue-7-/,
     );
     assert.equal(
       readFileSync(join(f.temp, "label"), "utf8").trim(),
@@ -449,6 +478,24 @@ test(
       /Closes #7[\s\S]*REQ-TEMP-1[\s\S]*AC-1.*DF_7_AC_1.*convert.test.cjs.*PASS/,
     );
     assert.ok(log.includes("/commit/" + result.commit));
+    f.git("push", "origin", `${result.commit}:refs/heads/main`);
+    assert.match(f.cmd(f.root, "./factory", ["sanity"], "", 1), /differs/);
+    writeFileSync(
+      join(f.temp, "merged"),
+      JSON.stringify({
+        state: "MERGED",
+        headRefName: result.branch,
+        headRefOid: result.commit,
+        baseRefName: "main",
+      }),
+    );
+    assert.match(f.cmd(f.root, "./factory", ["cleanup"]), /Fast-forwarded/);
+    assert.equal(f.git("rev-parse", "main").trim(), result.commit);
+    assert.doesNotMatch(
+      f.git("ls-remote", "--heads", "origin"),
+      /factory\/issue-/,
+    );
+    assert.equal(readFileSync(join(f.temp, "label"), "utf8").trim(), "done");
   },
 );
 test(
@@ -469,6 +516,49 @@ test(
     assert.ok(!existsSync(join(f.root, "convert.cjs")));
     assert.match(f.git("branch", "--list"), /factory\/issue-1/);
     assert.equal(readdirSync(join(f.root, ".factory/reports")).length, 1);
+    const branch = f.git("branch", "--list", "factory/*").trim();
+    f.git("branch", "factory/issue-9-123");
+    assert.match(f.cmd(f.root, "./factory", ["cleanup"]), /Keep factory/);
+    f.git("merge", "--ff-only", branch);
+    assert.match(
+      f.cmd(f.root, "./factory", ["cleanup", "--dry-run"]),
+      /Delete merged local/,
+    );
+    assert.ok(f.git("branch", "--list", branch).trim());
+    assert.match(readFileSync(path, "utf8"), /^Status: in-review/);
+    f.cmd(f.root, "./factory", ["cleanup"]);
+    assert.equal(f.git("branch", "--list", branch), "");
+    assert.ok(f.git("branch", "--list", "factory/issue-9-123").trim());
+    assert.match(readFileSync(path, "utf8"), /^Status: done/);
+    assert.match(
+      f.cmd(f.root, "./factory", ["cleanup"]),
+      /No verified cleanup/,
+    );
+  },
+);
+test(
+  "REQ-BRANCH-SANITY AC-2: a concurrent base change invalidates a reviewed job",
+  { skip: !isolation },
+  (t) => {
+    const f = fixture(t);
+    f.prepare();
+    const pi = join(f.temp, "pi");
+    writeFileSync(
+      pi,
+      readFileSync(pi, "utf8").replace(
+        "*) echo APPROVED;;",
+        '*) git -C "$HOME/app" commit --allow-empty -qm advance; echo APPROVED;;',
+      ),
+    );
+    assert.match(
+      f.cmd(f.root, "./factory", ["work"], "", 1),
+      /base changed during the job/,
+    );
+    assert.match(
+      readFileSync(join(f.root, ".scratch/1.md"), "utf8"),
+      /^Status: blocked/,
+    );
+    assert.match(f.git("worktree", "list"), /factory\/issue-1/);
   },
 );
 test(
@@ -506,6 +596,8 @@ test(
       readFileSync(join(f.root, ".scratch/1.md"), "utf8"),
       /Status: blocked/,
     );
+    assert.match(f.git("worktree", "list"), /factory\/issue-1/);
+    f.cmd(f.root, "./factory", ["cleanup"]);
     assert.match(f.git("worktree", "list"), /factory\/issue-1/);
   },
 );

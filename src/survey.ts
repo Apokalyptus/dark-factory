@@ -103,6 +103,19 @@ export async function survey(ui: UI, target?: string, previous?: Config) {
     ["local", "private", "public", "existing"] as const,
     previous?.repository ?? (remote ? "existing" : "local"),
   );
+  if (!previous && c.repository === "existing") {
+    const ref = output(
+      root,
+      "git",
+      "symbolic-ref",
+      "--short",
+      "refs/remotes/origin/HEAD",
+    );
+    if (ref.startsWith("origin/")) c.git.base_branch = ref.slice(7);
+  }
+  console.log(
+    `The worker starts from ${c.git.base_branch}, not whichever branch is open. If your project uses a different base, set git.base_branch in .factory/setup.yaml before working.`,
+  );
   c.tracker =
     c.repository === "local"
       ? "markdown"

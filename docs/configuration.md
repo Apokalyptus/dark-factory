@@ -5,6 +5,7 @@ Run `./setup` to generate `.factory/setup.yaml`. It is plain text: use spaces fo
 | Setting | Meaning |
 | --- | --- |
 | `schema` | Format version, currently `1`. Not a product version. |
+| `git` | `base_branch` (default `main`, outside `factory/`), `fast_forward` (safe fast-forward before work/cleanup), `delete_merged_branches`, `remove_completed_worktrees`, `sync_ticket_status`. Worker refuses wrong/detached branches, dirty trees, diverged bases or duplicate ticket branches/PRs. |
 | `repository` | `local` skips GitHub; `existing` needs a GitHub origin; `private` or `public` request a new origin if absent. |
 | `tracker`, `intake` | `markdown` or `github` determines where tickets live. `interactive` or `tickets` sets the handover suggestion. |
 | `language` | Assistant response language, e.g. `Deutsch`. |

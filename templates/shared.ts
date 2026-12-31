@@ -34,9 +34,23 @@ export const model = z
     /^(default|[\w.-]+\/[\w.:/-]+)$/,
     "Use default or a full provider/model name, not a menu number.",
   );
+const gitSettings = z.strictObject({
+  base_branch: z
+    .string()
+    .regex(/^[A-Za-z0-9_][A-Za-z0-9._/-]*$/)
+    .refine(
+      (name) => !name.startsWith("factory/") && name !== "HEAD",
+      "Use a base outside the factory/ namespace.",
+    ),
+  fast_forward: z.boolean().default(true),
+  delete_merged_branches: z.boolean().default(true),
+  remove_completed_worktrees: z.boolean().default(true),
+  sync_ticket_status: z.boolean().default(true),
+});
 export const schema = z
   .strictObject({
     schema: z.literal(1),
+    git: gitSettings.prefault({ base_branch: "main" }),
     repository: z.enum(["local", "private", "public", "existing"]),
     tracker: z.enum(["markdown", "github"]),
     intake: z.enum(["interactive", "tickets"]),
@@ -76,6 +90,7 @@ export const schema = z
 export type Config = z.infer<typeof schema>;
 export const defaults: Config = {
   schema: 1,
+  git: gitSettings.parse({ base_branch: "main" }),
   repository: "local",
   tracker: "markdown",
   intake: "interactive",
