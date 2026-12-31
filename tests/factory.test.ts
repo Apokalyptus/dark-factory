@@ -717,3 +717,107 @@ test(
     );
   },
 );
+test(
+  "pi --mode json streams thinking, tool calls and usage into the agent cockpit tab",
+  { skip: !isolation },
+  (t) => {
+    const f = fixture(t);
+    const payload = JSON.stringify({
+      files: [
+        { path: "convert.cjs", content: "module.exports = c => c*9/5+32" },
+        {
+          path: "convert.test.cjs",
+          content:
+            'require("node:test")("DF_1_AC_1",()=>require("node:assert").equal(require("./convert.cjs")(0),32))',
+        },
+      ],
+    });
+    const events = [
+      { type: "session", version: 3, id: "s1" },
+      {
+        type: "message_update",
+        assistantMessageEvent: { type: "thinking_start", contentIndex: 0 },
+      },
+      {
+        type: "message_update",
+        assistantMessageEvent: {
+          type: "thinking_delta",
+          contentIndex: 0,
+          delta: "Inspecting spec",
+        },
+      },
+      {
+        type: "message_update",
+        assistantMessageEvent: { type: "thinking_end", contentIndex: 0 },
+      },
+      {
+        type: "tool_execution_start",
+        toolCallId: "t1",
+        toolName: "read",
+        args: { path: "docs/spec.md" },
+      },
+      {
+        type: "tool_execution_end",
+        toolCallId: "t1",
+        toolName: "read",
+        isError: false,
+        durationMs: 12,
+      },
+      {
+        type: "message_update",
+        assistantMessageEvent: { type: "text_start", contentIndex: 1 },
+      },
+      {
+        type: "message_update",
+        assistantMessageEvent: {
+          type: "text_delta",
+          contentIndex: 1,
+          delta: payload,
+        },
+      },
+      {
+        type: "message_update",
+        assistantMessageEvent: { type: "text_end", contentIndex: 1 },
+      },
+      {
+        type: "message_end",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: payload }],
+          usage: { totalTokens: 420, cost: { total: 0.0012 } },
+        },
+      },
+    ]
+      .map((e) => JSON.stringify(e))
+      .join("\n");
+    writeFileSync(join(f.temp, "dev-events.jsonl"), events + "\n");
+    writeFileSync(
+      join(f.temp, "pi"),
+      `#!/bin/sh
+case "$1" in
+ --version) echo pi;;
+ auth) exit 0;;
+ *) case "$*" in
+ *'Definition of Ready review only'*) echo '{"ready":true,"reasons":[]}' ;;
+ *'coordinator writes'*) cat "$HOME/dev-events.jsonl" ;;
+ *) echo APPROVED;;
+ esac;;
+esac\n`,
+      { mode: 0o755 },
+    );
+    f.prepare();
+    assert.match(
+      f.cmd(f.root, "./factory", ["work", "--once"]),
+      /Review: factory\/issue-1-/,
+    );
+    const devView = f.cmd(f.root, "./factory", [
+      "watch",
+      "developer",
+      "--once",
+    ]);
+    assert.match(devView, /Inspecting spec/);
+    assert.match(devView, /▶ read.*docs\/spec\.md/);
+    assert.match(devView, /✓ read.*\(12ms\)/);
+    assert.match(devView, /\[tokens: 420, cost: \$0\.0012\]/);
+  },
+);

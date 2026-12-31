@@ -289,6 +289,15 @@ export function createReporter(root: string) {
         // Best-effort log; never interrupt work.
       }
     },
+    stream(role: Role, chunk: string) {
+      if (!chunk) return;
+      try {
+        mkdirSync(join(root, ".factory/reports"), { recursive: true });
+        appendFileSync(logFile(root, role), chunk);
+      } catch {
+        // Best-effort stream; never interrupt work.
+      }
+    },
   };
 }
 
@@ -337,7 +346,7 @@ export async function watchCockpit(
       } catch {
         // Ignore transient read errors while rotating.
       }
-    }, 350);
+    }, 100);
     const stop = () => {
       clearInterval(timer);
       resolve();
