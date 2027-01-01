@@ -19,6 +19,7 @@ import {
 import { runPiStream } from "./pi-stream.ts";
 import { createInterface } from "node:readline/promises";
 import { parse } from "yaml";
+import { modelReady, workerModelArgs } from "./pi-provider.ts";
 import { developerPatch } from "./developer-patch.ts";
 import {
   activeRules,
@@ -88,13 +89,11 @@ function doctor() {
       config.models[r] === "default" ? currentModel() : config.models[r],
     ),
   )) {
-    if (
-      !m ||
-      probe(root, "pi", "auth", "check", "--model", m, "--no-refresh")
-        .status !== 0
-    )
+    if (!modelReady(root, m))
       errors.push(
-        `Pi model ${m || "(not selected)"} is not ready. Run pi, use /login and /model, then rerun ./factory doctor.`,
+        m.startsWith("mistral-vibe/")
+          ? `Cannot verify ${m}. Check the user installation of pi-mistral-vibe, /login mistral-vibe and /mistral-vibe-refresh in Pi, then rerun ./factory doctor.`
+          : `Pi model ${m || "(not selected)"} is not ready. Run pi, use /login and /model, then rerun ./factory doctor.`,
       );
     else console.log("✓ Pi credentials:", m);
   }
@@ -285,7 +284,7 @@ async function ready(job: Job, report: string, timeout: number) {
           "--no-mcp",
           "--no-skills",
           "--no-tools",
-          ...modelArgs("planner"),
+          ...workerModelArgs(config.models.planner),
           "-p",
           "--",
           readinessPrompt(job, rules),
@@ -373,7 +372,7 @@ async function processJob(job: Job) {
         ...skills(),
         "--tools",
         "read,grep,find,ls",
-        ...modelArgs(role),
+        ...workerModelArgs(config.models[role]),
         "-p",
         "--",
         `${text(role)}\nTicket:\n${job.body}\n${instruction}`,
