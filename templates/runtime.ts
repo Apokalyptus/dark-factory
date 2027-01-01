@@ -16,6 +16,7 @@ import {
   showStatus,
   watchCockpit,
 } from "./cockpit.ts";
+import { runPiStream } from "./pi-stream.ts";
 import { createInterface } from "node:readline/promises";
 import { parse } from "yaml";
 import { z } from "zod";
@@ -268,7 +269,7 @@ function apply(dir: string, answer: string) {
     git(dir, "add", "--", f.path);
   }
 }
-function ready(job: Job, report: string, timeout: number) {
+async function ready(job: Job, report: string, timeout: number) {
   const policy = read(policyFile);
   const rules = activeRules(policy);
   let reasons = missingDetails(job, rules);
@@ -282,9 +283,8 @@ function ready(job: Job, report: string, timeout: number) {
       job.id,
     );
     reasons = assess(
-      exec(
+      await runPiStream(
         root,
-        "pi",
         [
           "--no-session",
           "--no-context-files",
@@ -298,6 +298,7 @@ function ready(job: Job, report: string, timeout: number) {
           readinessPrompt(job, rules),
         ],
         timeout,
+        (chunk) => reporter.stream("planner", chunk),
       ),
     );
   }
@@ -343,7 +344,7 @@ async function processJob(job: Job) {
     report = join(".factory/reports", key);
   const startCommit = guard.inspect({ ticket: job.id });
   mkdirSync(report, { recursive: true });
-  if (!ready(job, report, config.minutes * 60000)) return;
+  if (!(await ready(job, report, config.minutes * 60000))) return;
   const result = {
     ticket: job.id,
     base,
@@ -369,9 +370,8 @@ async function processJob(job: Job) {
     return left;
   };
   const ai = (role: Role, instruction: string) =>
-    exec(
+    runPiStream(
       dir,
-      "pi",
       [
         "--no-session",
         "--no-extensions",
@@ -386,6 +386,7 @@ async function processJob(job: Job) {
         `${text(role)}\nTicket:\n${job.body}\n${instruction}`,
       ],
       remaining(),
+      (chunk) => reporter.stream(role, chunk),
     );
   remaining();
   guard.inspect({ ticket: job.id, expected: startCommit });
@@ -410,7 +411,7 @@ async function processJob(job: Job) {
       );
       apply(
         dir,
-        ai(
+        await ai(
           "developer",
           `You have read-only tools. The coordinator writes your answer. Return ONLY raw JSON {"files":[{"path":"relative/file","content":"entire file text"}]}. No markdown. No dot paths, secrets, or automation changes. Test command: ${config.test}. For each criterion, add a real behavioral test with the exact name after the arrow (pytest: prefix test_). Include each literal name in one test source only. Do not print fake pass records.\n${testContract}\n${feedback}`,
         ),
@@ -470,7 +471,7 @@ async function processJob(job: Job) {
       const instruction = `Inspect the staged diff and these passing tests. Verify each test actually exercises the corresponding feature and asserts the expected outcome. Reject missing coverage, unrelated or vacuous assertions and simulated test output. Reply with exactly APPROVED or give reasons for rejection.\n${JSON.stringify(evidence.cases)}\n${diff}`;
       for (const role of ["tester", "reviewer"] as const) {
         reporter.report(role, "working", "Reviewing staged diff", job.id);
-        feedback = ai(role, instruction);
+        feedback = await ai(role, instruction);
         result.reviews.push(`${role}: ${feedback}`);
         reporter.log(role, feedback, job.id);
         if (feedback !== "APPROVED") {
