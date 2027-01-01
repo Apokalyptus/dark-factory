@@ -22,6 +22,9 @@ import {
 import { generate } from "../src/generate.ts";
 import { activeRules, assess, missingDetails } from "../templates/readiness.ts";
 import { criteria, verifyTests } from "../templates/evidence.ts";
+import { runPiStream, AgentRunError } from "../templates/pi-stream.ts";
+import { thinkingArgs } from "../templates/pi-provider.ts";
+import { reviewContext } from "../templates/review-context.ts";
 const base = resolve(".");
 const ticket =
   "Status: ready-for-agent\nRequirement: REQ-TEMP-1\nGoal: Help travelers convert Celsius to Fahrenheit.\nScope: Celsius input only, no UI.\nDepends-on: none\nVerification: Run the converter and compare the number.\nAC-1: Zero Celsius returns 32 Fahrenheit.";
@@ -44,6 +47,7 @@ test("advanced role choices resolve list numbers and retry only invalid answers"
     "1",
     "default",
     "custom/team/model",
+    ...Array(5).fill(""),
     ...Array(10).fill(""),
     "yes",
     "exit",
@@ -57,16 +61,17 @@ test("advanced role choices resolve list numbers and retry only invalid answers"
   assert.equal(out.match(/Model for developer/g)?.length, 3);
   assert.equal(out.match(/Model for planner/g)?.length, 1);
   assert.doesNotMatch(out, /invalid_format|regex/);
-  assert.deepEqual(
-    parse(readFileSync(join(f.root, ".factory/setup.yaml"), "utf8")).models,
-    {
-      analyst: "fake/large",
-      planner: "fake/small",
-      developer: "fake/small",
-      tester: "default",
-      reviewer: "custom/team/model",
-    },
+  const config = parse(
+    readFileSync(join(f.root, ".factory/setup.yaml"), "utf8"),
   );
+  assert.deepEqual(config.models, {
+    analyst: "fake/large",
+    planner: "fake/small",
+    developer: "fake/small",
+    tester: "default",
+    reviewer: "custom/team/model",
+  });
+  assert.deepEqual(config.thinking, {});
 });
 function fixture(t: import("node:test").TestContext) {
   const temp = mkdtempSync(join(tmpdir(), "dark-test-")),
@@ -1092,3 +1097,66 @@ test(
     assert.match(devView, /\[tokens: 420, cost: \$0\.0012\]/);
   },
 );
+
+test("agent diagnostics preserve the actual termination reason", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-diagnostic-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pi = join(dir, "pi");
+  writeFileSync(
+    pi,
+    `#!/bin/sh\nprintf '%s\\n' '{"type":"session","id":"session-1"}' '{"type":"message_end","message":{"role":"assistant","stopReason":"length","model":"mistral-vibe/mistral-5-flash","usage":{"totalTokens":55817}}}'\n`,
+    { mode: 0o755 },
+  );
+  const diagnosticFile = join(dir, "diagnostic.json");
+  await assert.rejects(
+    runPiStream(dir, [], 5000, () => {}, [pi], diagnosticFile),
+    (error: unknown) => {
+      assert.ok(error instanceof AgentRunError);
+      assert.match(error.message, /stopReason=length/);
+      assert.equal(error.diagnostic.sessionId, "session-1");
+      assert.equal(error.diagnostic.stopReason, "length");
+      assert.equal(error.diagnostic.usage?.totalTokens, 55817);
+      return true;
+    },
+  );
+  const saved = JSON.parse(readFileSync(diagnosticFile, "utf8"));
+  assert.equal(saved.stopReason, "length");
+  assert.equal(saved.exitCode, 0);
+});
+
+test("review context bounds prompts without hiding the file map", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "review-context-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) =>
+    spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+  git("init", "-q");
+  git("config", "user.email", "test@example.org");
+  git("config", "user.name", "Test");
+  writeFileSync(join(dir, "large.js"), "ä".repeat(20_000));
+  writeFileSync(join(dir, "other.js"), "export const other = true;\n");
+  git("add", ".");
+  git("commit", "-qm", "initial");
+  writeFileSync(join(dir, "large.js"), "ä".repeat(30_000));
+  writeFileSync(join(dir, "other.js"), "export const other = false;\n");
+  git("add", ".");
+  const diff = git("diff", "--cached").stdout;
+  const context = reviewContext(
+    dir,
+    "Ticket".repeat(5000),
+    { case: "x".repeat(5000) },
+    diff,
+  );
+  assert.ok(context.promptBytes <= 24_000, `prompt was ${context.promptBytes}`);
+  assert.ok(context.diffBytes > context.promptBytes);
+  assert.deepEqual(context.files, ["large.js", "other.js"]);
+  assert.match(context.prompt, /additional files omitted|truncated/);
+  assert.match(context.prompt, /Use read\/grep\/find\/ls/);
+});
+
+test("thinking defaults preserve Pi behavior and explicit levels are validated", () => {
+  assert.deepEqual(thinkingArgs(undefined), []);
+  assert.deepEqual(thinkingArgs("default"), []);
+  assert.deepEqual(thinkingArgs("high"), ["--thinking", "high"]);
+  assert.deepEqual(thinkingArgs("off"), ["--thinking", "off"]);
+  assert.throws(() => thinkingArgs("extreme"), /Unsupported thinking level/);
+});

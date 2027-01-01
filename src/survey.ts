@@ -12,6 +12,7 @@ import {
   github,
   skill,
   schema,
+  thinkingLevels,
   type Config,
 } from "../templates/shared.ts";
 export function questions() {
@@ -225,6 +226,27 @@ export async function survey(ui: UI, target?: string, previous?: Config) {
       );
       for (const r of roles)
         c.models[r] = await pickModel(`Model for ${r}`, c.models[r]);
+    }
+    if (advanced) {
+      console.log(
+        "Thinking controls reasoning effort. Use default to keep Pi/model behavior. Only choose a level supported by the selected model; unsupported levels can fail or be ignored. For example, high may suit planning/review, while default avoids unexpected cost.",
+      );
+      for (const r of roles) {
+        const current = c.thinking[r] ?? "default";
+        while (true) {
+          const answer = await ask(
+            `Thinking for ${r} (${thinkingLevels.join(", ")})`,
+            current,
+          );
+          if ((thinkingLevels as readonly string[]).includes(answer)) {
+            if (answer !== "default")
+              c.thinking[r] = answer as (typeof thinkingLevels)[number];
+            else delete c.thinking[r];
+            break;
+          }
+          console.log(`Choose one of: ${thinkingLevels.join(", ")}.`);
+        }
+      }
     }
   }
   if (advanced) {

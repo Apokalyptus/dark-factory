@@ -1,5 +1,32 @@
 import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
+import { writeFileSync } from "node:fs";
+
+export type AgentRunDiagnostic = {
+  sessionId?: string;
+  model?: string;
+  provider?: string;
+  stopReason?: string;
+  rawStopReason?: string;
+  errorMessage?: string;
+  usage?: Record<string, unknown>;
+  assistantMessages: number;
+  toolStarts: number;
+  toolErrors: number;
+  settled: boolean;
+  exitCode: number | null;
+  signal: string | null;
+};
+
+export class AgentRunError extends Error {
+  diagnostic: AgentRunDiagnostic;
+
+  constructor(message: string, diagnostic: AgentRunDiagnostic) {
+    super(message);
+    this.name = "AgentRunError";
+    this.diagnostic = diagnostic;
+  }
+}
 
 function formatArgs(args: unknown): string {
   if (!args || typeof args !== "object") return "";
@@ -20,6 +47,7 @@ export function runPiStream(
   timeout: number,
   write: (chunk: string) => void,
   command: string[] = ["pi"],
+  diagnosticFile?: string,
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(
@@ -39,6 +67,24 @@ export function runPiStream(
     let inThinking = false;
     let timedOut = false;
     let failed = false;
+    const diagnostic: AgentRunDiagnostic = {
+      assistantMessages: 0,
+      toolStarts: 0,
+      toolErrors: 0,
+      settled: false,
+      exitCode: null,
+      signal: null,
+    };
+    const saveDiagnostic = () => {
+      if (!diagnosticFile) return;
+      try {
+        writeFileSync(diagnosticFile, JSON.stringify(diagnostic, null, 2), {
+          mode: 0o600,
+        });
+      } catch {
+        // Diagnostics must never change the agent result.
+      }
+    };
 
     const timer = setTimeout(() => {
       timedOut = true;
@@ -63,6 +109,11 @@ export function runPiStream(
       }
 
       const type = ev.type as string;
+      if (type === "session" && typeof ev.id === "string")
+        diagnostic.sessionId = ev.id;
+      if (type === "agent_settled") diagnostic.settled = true;
+      if (type === "tool_execution_start") diagnostic.toolStarts++;
+      if (type === "tool_execution_end" && ev.isError) diagnostic.toolErrors++;
       if (
         type === "session" ||
         type === "agent_start" ||
@@ -131,6 +182,19 @@ export function runPiStream(
         }
         const msg = ev.message as Record<string, unknown> | undefined;
         if (msg?.role === "assistant") {
+          diagnostic.assistantMessages++;
+          for (const key of [
+            "stopReason",
+            "rawStopReason",
+            "errorMessage",
+            "model",
+            "provider",
+          ] as const)
+            if (typeof msg[key] === "string")
+              (diagnostic as Record<string, unknown>)[key] = msg[key];
+          if (msg.usage && typeof msg.usage === "object")
+            diagnostic.usage = msg.usage as Record<string, unknown>;
+          saveDiagnostic();
           failed =
             msg.stopReason === "error" ||
             msg.stopReason === "aborted" ||
@@ -184,11 +248,14 @@ export function runPiStream(
 
     child.on("error", (err) => {
       clearTimeout(timer);
-      reject(Error(`pi failed: ${err.message}`));
+      reject(new AgentRunError(`pi failed: ${err.message}`, diagnostic));
     });
 
     child.on("close", (code, signal) => {
       clearTimeout(timer);
+      diagnostic.exitCode = code;
+      diagnostic.signal = signal;
+      saveDiagnostic();
       const tail = decoder.end();
       if (tail) {
         if (!sawEvent) rawStdout += tail;
@@ -196,19 +263,26 @@ export function runPiStream(
       }
       if (buffer) handleLine(buffer);
       if (inThinking) write("\x1b[0m\n");
-      if (timedOut) return reject(Error("pi failed: Job time limit reached"));
+      if (timedOut)
+        return reject(
+          new AgentRunError("pi failed: Job time limit reached", diagnostic),
+        );
       if (code !== 0)
         return reject(
-          Error(
+          new AgentRunError(
             `pi failed: ${stderr.trim() || rawStdout.slice(-1500).trim() || signal || code}`,
+            diagnostic,
           ),
         );
-      if (failed)
+      if (failed) {
+        const reason = diagnostic.stopReason || diagnostic.rawStopReason;
         return reject(
-          Error(
-            "Pi did not finish its response. Check provider access and output limits.",
+          new AgentRunError(
+            `Pi did not finish its response: ${diagnostic.errorMessage || (reason ? `stopReason=${reason}` : "unknown assistant termination")}. Check provider access, output limits and agent diagnostics.`,
+            diagnostic,
           ),
         );
+      }
       resolve(sawEvent ? finalText : rawStdout.trim());
     });
   });

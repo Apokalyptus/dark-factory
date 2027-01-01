@@ -28,6 +28,17 @@ export const profile = [
   "improve-codebase-architecture",
 ];
 const gate = z.enum(["active", "pending", "disabled"]);
+export const thinkingLevels = [
+  "default",
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+export const thinking = z.enum(thinkingLevels);
 export const model = z
   .string()
   .regex(
@@ -58,6 +69,7 @@ export const schema = z
     skills: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]*$/)).max(60),
     install: z.enum(["local", "global", "skip"]),
     models: z.record(z.enum(roles), model),
+    thinking: z.partialRecord(z.enum(roles), thinking).default({}),
     autonomy: z.enum(["supervised", "assisted"]),
     test: z.string().trim().max(500),
     lint: z.string().trim().max(500),
@@ -104,6 +116,7 @@ export const defaults: Config = {
     tester: "default",
     reviewer: "default",
   },
+  thinking: {},
   autonomy: "supervised",
   test: "",
   lint: "",

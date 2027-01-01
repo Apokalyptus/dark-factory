@@ -1,12 +1,19 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { agentHome, currentModel, probe } from "./shared.ts";
+import { agentHome, currentModel, probe, thinkingLevels } from "./shared.ts";
 
 // Only a known user installation may supply worker code, never a ticket or project path.
 const vibe = join(agentHome, "npm/node_modules/pi-mistral-vibe");
 const prefix = "mistral-vibe/";
 const fallback = "mistral-vibe-cli-latest";
+
+export function thinkingArgs(level: string | undefined) {
+  if (!level || level === "default") return [];
+  if (!(thinkingLevels as readonly string[]).includes(level))
+    throw new Error(`Unsupported thinking level: ${level}`);
+  return ["--thinking", level];
+}
 
 export function workerModelArgs(model: string) {
   const selected = model === "default" ? currentModel() : model;
