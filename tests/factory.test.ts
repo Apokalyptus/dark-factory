@@ -15,7 +15,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { stringify, parse } from "yaml";
 import { defaults } from "../templates/shared.ts";
-import { developerPatch } from "../templates/developer-patch.ts";
+import {
+  developerCommand,
+  stageDeveloperChanges,
+} from "../templates/developer.ts";
 import { generate } from "../src/generate.ts";
 import { activeRules, assess, missingDetails } from "../templates/readiness.ts";
 import { criteria, verifyTests } from "../templates/evidence.ts";
@@ -106,18 +109,12 @@ case "$1" in
  auth) exit 0;;
  *) case "$*" in
  *'Definition of Ready review only'*) echo '{"ready":true,"reasons":[]}' ;;
- *'coordinator writes'*) case "$*" in *DF_7_AC_1*) id=7;; *) id=1;; esac; echo '${JSON.stringify(
-   {
-     files: [
-       { path: "convert.cjs", content: "module.exports = c => c*9/5+32" },
-       {
-         path: "convert.test.cjs",
-         content:
-           'require("node:test")("DF_TICKET_AC_1",()=>require("node:assert").equal(require("./convert.cjs")(0),32))',
-       },
-     ],
-   },
- )}' | awk -v id="$id" '{gsub(/TICKET/,id);print}' ;;
+ *'--tools read,grep,find,ls,edit,write '*)
+   set -e
+   case "$*" in *DF_7_AC_1*) id=7;; *) id=1;; esac
+   echo 'module.exports = c => c*9/5+32' > convert.cjs
+   echo 'require("node:test")("DF_'"$id"'_AC_1",()=>require("node:assert").equal(require("./convert.cjs")(0),32))' > convert.test.cjs
+   if [ -f "$HOME/dev-events.jsonl" ]; then cat "$HOME/dev-events.jsonl"; else echo 'Changed "convert.cjs" directly.'; fi ;;
  *) echo APPROVED;;
  esac;;
 esac\n`,
@@ -161,62 +158,123 @@ esac\n`,
 const isolation =
   spawnSync("bwrap", ["--unshare-all", "--ro-bind", "/", "/", "true"])
     .status === 0;
-test("REQ-PATCH-JSON: preserve escapes and reject ambiguous repairs", () => {
-  const files = [{ path: "test.js", content: '"quoted" \\n\r\n\tend\\' }];
-  const valid = JSON.stringify({ files }, null, 2);
-  assert.deepEqual(developerPatch(valid), { files, repaired: false });
-  const raw = valid.replace("\\r\\n\\t", "\r\n\t");
-  assert.deepEqual(developerPatch(raw), { files, repaired: true });
-  assert.equal(developerPatch(raw.replace("test.js", "test\n.js")), undefined);
-  assert.equal(developerPatch(raw.slice(0, -1)), undefined);
-  assert.equal(developerPatch('{"files":[]}'), undefined);
-});
-for (const mode of ["newline", "retry", "exhausted", "disabled"]) {
-  test(`REQ-PATCH-JSON: ${mode}`, { skip: !isolation }, (t) => {
+test(
+  "REQ-DIRECT: protect the host and factory while editing existing and new files",
+  { skip: !isolation },
+  (t) => {
     const f = fixture(t);
-    f.c.retries = mode === "disabled" ? 0 : 2;
-    f.save();
+    f.prepare();
     const pi = join(f.temp, "pi");
-    const original = readFileSync(pi, "utf8");
-    const calls = join(f.temp, "calls");
     writeFileSync(
       pi,
-      original
+      readFileSync(pi, "utf8").replace(
+        "   set -e",
+        `   set -e
+   for target in .git .factory/setup.yaml factory AGENTS.md "$HOME/app/factory" "$HOME/outside"; do
+     if (echo unsafe >> "$target") 2>/dev/null; then exit 31; fi
+   done
+   test -f convert.cjs`,
+      ),
+    );
+    writeFileSync(join(f.root, "convert.cjs"), "// replace me");
+    f.git("add", "convert.cjs");
+    f.git("commit", "-m", "seed");
+    assert.match(
+      f.cmd(f.root, "./factory", ["work", "--once"]),
+      /Review: factory/,
+    );
+    assert.equal(
+      readFileSync(join(f.root, "convert.cjs"), "utf8"),
+      "// replace me",
+    );
+    assert.ok(!existsSync(join(f.temp, "outside")));
+  },
+);
+
+test(
+  "REQ-DIRECT: reviewer feedback edits the prior attempt and repeats both reviews",
+  { skip: !isolation },
+  (t) => {
+    const f = fixture(t);
+    const pi = join(f.temp, "pi");
+    writeFileSync(
+      pi,
+      readFileSync(pi, "utf8")
         .replace(
-          "*'coordinator writes'*)",
-          `*'coordinator writes'*)
-      echo call >> "$HOME/calls"
-      if [ '${mode}' != newline ] && { [ '${mode}' != retry ] || [ "$(wc -l < "$HOME/calls")" = 1 ]; }; then
-        echo '{"files":['; exit 0
-      fi
-    `,
+          "   set -e",
+          `   set -e
+   case "$*" in *'Add a comment'*)
+     test -f convert.test.cjs
+     echo '// reviewed' >> convert.cjs
+     echo 'Edited the prior attempt.'; exit 0;; esac`,
         )
         .replace(
-          "module.exports =",
-          mode === "newline"
-            ? "// raw newline\nmodule.exports ="
-            : "module.exports =",
+          "*) echo APPROVED;;",
+          `*)
+   case "$*" in *'--tools read,grep,find,ls '*) ;; *) exit 5;; esac
+   echo review >> "$HOME/reviews"
+   if [ "$(wc -l < "$HOME/reviews")" = 2 ]; then echo 'Add a comment'; else echo APPROVED; fi;;`,
         ),
     );
     f.prepare();
-    const blocked = mode === "exhausted" || mode === "disabled";
-    const output = f.cmd(
-      f.root,
-      "./factory",
-      ["work", "--once"],
-      "",
-      blocked ? 1 : 0,
-    );
     assert.match(
-      output,
-      blocked ? /Invalid developer JSON/ : /Review: factory\/issue-1-/,
+      f.cmd(f.root, "./factory", ["work", "--once"]),
+      /Review: factory/,
     );
     assert.equal(
-      readFileSync(calls, "utf8").trim().split("\n").length,
-      mode === "retry" || mode === "exhausted" ? 2 : 1,
+      readFileSync(join(f.temp, "reviews"), "utf8"),
+      "review\n".repeat(4),
     );
-  });
-}
+    const branch = f
+      .git("branch", "--list", "factory/issue-*", "--format=%(refname:short)")
+      .trim();
+    assert.match(f.git("show", `${branch}:convert.cjs`), /reviewed/);
+  },
+);
+
+test(
+  "REQ-DIRECT: an interrupted Pi turn cannot publish partial edits",
+  { skip: !isolation },
+  (t) => {
+    const f = fixture(t);
+    writeFileSync(
+      join(f.temp, "dev-events.jsonl"),
+      JSON.stringify({
+        type: "message_end",
+        message: { role: "assistant", stopReason: "length", content: [] },
+      }) + "\n",
+    );
+    f.prepare();
+    assert.match(
+      f.cmd(f.root, "./factory", ["work", "--once"], "", 1),
+      /Pi did not finish/,
+    );
+    assert.match(
+      readFileSync(join(f.root, ".scratch/1.md"), "utf8"),
+      /^Status: blocked/,
+    );
+  },
+);
+
+test("REQ-DIRECT: reject links and protected, binary or deleted output before staging", (t) => {
+  const f = fixture(t);
+  f.prepare();
+  const file = join(f.root, "source.js");
+  symlinkSync(f.config, file);
+  assert.throws(() => developerCommand(f.root), /linked/);
+  rmSync(file);
+  writeFileSync(file, "source");
+  f.git("add", "source.js", ".scratch/1.md");
+  f.git("commit", "-m", "seed");
+  rmSync(file);
+  assert.throws(() => stageDeveloperChanges(f.root), /removed/);
+  writeFileSync(file, "bad\0binary");
+  assert.throws(() => stageDeveloperChanges(f.root), /binary/);
+  writeFileSync(file, "valid");
+  writeFileSync(join(f.root, ".secret"), "blocked");
+  assert.throws(() => stageDeveloperChanges(f.root), /protected/);
+  assert.equal(f.git("diff", "--cached"), "");
+});
 
 test(
   "REQ-VIBE: check the authenticated catalog and load only the matching worker provider",
@@ -245,13 +303,13 @@ if [ "$1" = --mode ]; then
   case " $* " in *' --no-extensions '*) ;; *) exit 5;; esac
   case " $* " in
     *' --model mistral-vibe/'*)
-      case " $* " in *" --extension $PI_CODING_AGENT_DIR/npm/node_modules/pi-mistral-vibe "*) ;; *) exit 6;; esac
+      case " $* " in *" --extension $HOME/pi-home/npm/node_modules/pi-mistral-vibe "*) ;; *) exit 6;; esac
       if [ "$2" = rpc ]; then
         read -r request
         [ "$request" = '{"type":"get_available_models"}' ] || exit 7
         cat "$HOME/catalog"; exit 0
       fi
-      echo vibe >> "$HOME/providers";;
+      case "$*" in *',edit,write '*) ;; *) echo vibe >> "$HOME/providers";; esac;;
     *' --extension '*) exit 8;;
     *) echo native >> "$HOME/providers";;
   esac
@@ -286,7 +344,7 @@ case "$1" in`,
     );
     assert.equal(
       readFileSync(join(f.temp, "providers"), "utf8"),
-      "vibe\nvibe\nvibe\nnative\n",
+      "vibe\nvibe\nnative\n",
     );
   },
 );
@@ -853,16 +911,7 @@ test(
   { skip: !isolation },
   (t) => {
     const f = fixture(t);
-    const payload = JSON.stringify({
-      files: [
-        { path: "convert.cjs", content: "module.exports = c => c*9/5+32" },
-        {
-          path: "convert.test.cjs",
-          content:
-            'require("node:test")("DF_1_AC_1",()=>require("node:assert").equal(require("./convert.cjs")(0),32))',
-        },
-      ],
-    });
+    const payload = "Implemented the converter.";
     const events = [
       { type: "session", version: 3, id: "s1" },
       {
@@ -922,20 +971,6 @@ test(
       .map((e) => JSON.stringify(e))
       .join("\n");
     writeFileSync(join(f.temp, "dev-events.jsonl"), events + "\n");
-    writeFileSync(
-      join(f.temp, "pi"),
-      `#!/bin/sh
-case "$1" in
- --version) echo pi;;
- auth) exit 0;;
- *) case "$*" in
- *'Definition of Ready review only'*) echo '{"ready":true,"reasons":[]}' ;;
- *'coordinator writes'*) cat "$HOME/dev-events.jsonl" ;;
- *) echo APPROVED;;
- esac;;
-esac\n`,
-      { mode: 0o755 },
-    );
     f.prepare();
     assert.match(
       f.cmd(f.root, "./factory", ["work", "--once"]),

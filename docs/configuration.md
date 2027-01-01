@@ -14,7 +14,7 @@ Run `./setup` to generate `.factory/setup.yaml`. It is plain text: use spaces fo
 | `autonomy` | `supervised` processes approved tickets; `assisted` also asks before each job. Neither merges. |
 | `test`, `lint` | Trusted shell commands. For Node try `node --test --test-reporter=tap`. Test output must contain [passing named cases](../templates/guide.md#what-counts-as-evidence) for every acceptance criterion. Exit code zero alone is insufficient. |
 | `gates` | `active` means configured, `pending` means prerequisites remain, `disabled` means off. Tests must be active before starting a worker. |
-| `retries`, `reviews`, `minutes` | Extra attempts after failed checks, extra attempts after review feedback (0–5 each), and time budget (1–240 minutes). At most one check retry per job can be used to replace malformed developer JSON. With `retries: 0`, local whitespace repair still runs but no replacement is requested. |
+| `retries`, `reviews`, `minutes` | Extra attempts after failed checks, extra attempts after review feedback (0–5 each), and time budget (1–240 minutes). Corrections edit the same worktree and rerun checks before independent review. |
 | `release`, `conventions`, `changelog`, `tags`, `autoRelease` | Product policy: `semver`, `calendar`, `existing` or `later`. The worker respects the commit prefix setting. Changelog and tag preferences guide humans and agents; no automatic bump or tagging. The optional GitHub release workflow publishes when a human pushes a `v*` tag. |
 
 ## GitHub gates

@@ -23,9 +23,7 @@ This project follows Semantic Versioning. Release notes use Keep a Changelog cat
 
 - Worker tickets require readiness fields and numbered acceptance criteria. A successful test exit alone no longer permits publication. See `templates/guide.md` for the expected reporter output.
 
-### Fixed
-
-- Escape raw line breaks and tabs in developer JSON strings before validation. Invalid responses can use one existing retry without bypassing file protections or quality checks.
+- Developers edit files directly in a write-restricted worktree instead of returning full files in JSON. The coordinator stages validated changes and reruns tests and independent reviews on corrections.
 
 ### Known limitations
 

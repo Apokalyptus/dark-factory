@@ -19,12 +19,17 @@ export function runPiStream(
   args: string[],
   timeout: number,
   write: (chunk: string) => void,
+  command: string[] = ["pi"],
 ): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn("pi", ["--mode", "json", ...args], {
-      cwd: dir,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const child = spawn(
+      command[0],
+      [...command.slice(1), "--mode", "json", ...args],
+      {
+        cwd: dir,
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
     const decoder = new StringDecoder("utf8");
     let buffer = "";
     let rawStdout = "";
@@ -33,6 +38,7 @@ export function runPiStream(
     let finalText = "";
     let inThinking = false;
     let timedOut = false;
+    let failed = false;
 
     const timer = setTimeout(() => {
       timedOut = true;
@@ -125,6 +131,10 @@ export function runPiStream(
         }
         const msg = ev.message as Record<string, unknown> | undefined;
         if (msg?.role === "assistant") {
+          failed =
+            msg.stopReason === "error" ||
+            msg.stopReason === "aborted" ||
+            msg.stopReason === "length";
           const content = msg.content;
           if (Array.isArray(content)) {
             const text = content
@@ -191,6 +201,12 @@ export function runPiStream(
         return reject(
           Error(
             `pi failed: ${stderr.trim() || rawStdout.slice(-1500).trim() || signal || code}`,
+          ),
+        );
+      if (failed)
+        return reject(
+          Error(
+            "Pi did not finish its response. Check provider access and output limits.",
           ),
         );
       resolve(sawEvent ? finalText : rawStdout.trim());
