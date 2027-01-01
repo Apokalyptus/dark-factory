@@ -25,6 +25,10 @@ This project follows Semantic Versioning. Release notes use Keep a Changelog cat
 
 - Developers edit files directly in a write-restricted worktree instead of returning full files in JSON. The coordinator stages validated changes and reruns tests and independent reviews on corrections.
 
+### Fixed
+
+- Save per-attempt check output and pass failure context from both stdout and stderr to the developer. Corrections without edits retain their original feedback and respect the configured retry limits.
+
 ### Known limitations
 
 - Linux worker checks require bubblewrap. Real AI and hosted GitHub acceptance trials are pending. No automatic migration or merge.
