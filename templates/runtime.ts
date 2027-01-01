@@ -19,7 +19,7 @@ import {
 import { runPiStream } from "./pi-stream.ts";
 import { createInterface } from "node:readline/promises";
 import { parse } from "yaml";
-import { z } from "zod";
+import { developerPatch } from "./developer-patch.ts";
 import {
   activeRules,
   assess,
@@ -195,12 +195,6 @@ function state(job: Job, from: string, to?: string) {
     throw Error(label.stderr);
   gh("issue", "edit", job.id, "--remove-label", from, "--add-label", to);
 }
-const patch = z.object({
-  files: z
-    .array(z.object({ path: z.string(), content: z.string() }))
-    .min(1)
-    .max(40),
-});
 function check(dir: string, command: string, timeout: number) {
   // Only the disposable worktree and system binaries are visible. No home or network.
   if (process.platform !== "linux" || !output(root, "bwrap", "--version"))
@@ -247,9 +241,8 @@ function check(dir: string, command: string, timeout: number) {
     true,
   );
 }
-function apply(dir: string, answer: string) {
-  const changes = patch.parse(JSON.parse(answer));
-  for (const f of changes.files) {
+function apply(dir: string, files: { path: string; content: string }[]) {
+  for (const f of files) {
     const parts = f.path.split("/");
     if (
       parts.some((p) => !p || p.startsWith(".") || p.includes("\\")) ||
@@ -400,7 +393,8 @@ async function processJob(job: Job) {
     git(root, "worktree", "add", "-b", branch, dir, startCommit);
     let feedback = "",
       failed = 0,
-      rejected = 0;
+      rejected = 0,
+      retriedFormat = false;
     for (;;) {
       console.log(`Ticket ${job.id}: implementing on ${branch}`);
       reporter.report(
@@ -409,13 +403,34 @@ async function processJob(job: Job) {
         `Implementing on ${branch}`,
         job.id,
       );
-      apply(
-        dir,
+      const changes = developerPatch(
         await ai(
           "developer",
-          `You have read-only tools. The coordinator writes your answer. Return ONLY raw JSON {"files":[{"path":"relative/file","content":"entire file text"}]}. No markdown. No dot paths, secrets, or automation changes. Test command: ${config.test}. For each criterion, add a real behavioral test with the exact name after the arrow (pytest: prefix test_). Include each literal name in one test source only. Do not print fake pass records.\n${testContract}\n${feedback}`,
+          `You have read-only tools. The coordinator writes your answer. Return ONLY raw JSON {"files":[{"path":"relative/file","content":"entire file text"}]}. Escape newlines, tabs, quotes and backslashes inside JSON strings. No markdown. No dot paths, secrets, or automation changes. Test command: ${config.test}. For each criterion, add a real behavioral test with the exact name after the arrow (pytest: prefix test_). Include each literal name in one test source only. Do not print fake pass records.\n${testContract}\n${feedback}`,
         ),
       );
+      if (!changes) {
+        if (retriedFormat || ++failed > config.retries)
+          throw Error(
+            "Invalid developer JSON: expected a files array with path and content strings. No format retries left.",
+          );
+        retriedFormat = true;
+        reporter.log(
+          "developer",
+          "Invalid developer JSON; requesting one replacement.",
+          job.id,
+        );
+        feedback +=
+          "\nThe previous response was invalid JSON or did not match the files schema. Regenerate the complete patch as valid JSON.";
+        continue;
+      }
+      if (changes.repaired)
+        reporter.log(
+          "developer",
+          "Escaped raw whitespace in developer JSON strings.",
+          job.id,
+        );
+      apply(dir, changes.files);
       const diff = git(dir, "diff", "--cached", "--no-ext-diff");
       if (!diff || Buffer.byteLength(diff) > 70000)
         throw Error("Diff empty or too large. Split this ticket.");
