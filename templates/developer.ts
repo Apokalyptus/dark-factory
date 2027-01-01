@@ -77,7 +77,7 @@ export function stageDeveloperChanges(dir: string) {
     true,
   );
   const paths = [...new Set(names.split("\0").filter(Boolean))];
-  if (!paths.length) throw Error("Developer made no file changes.");
+  if (!paths.length) return false;
   if (paths.length > 40)
     throw Error("Too many developer files. Split this ticket.");
   for (const file of paths) {
@@ -101,4 +101,5 @@ export function stageDeveloperChanges(dir: string) {
   );
   if (staged.split("\0").filter(Boolean).length > 40)
     throw Error("Too many developer files. Split this ticket.");
+  return true;
 }

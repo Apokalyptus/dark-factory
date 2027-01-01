@@ -780,6 +780,111 @@ test(
   },
 );
 test(
+  "REQ-FEEDBACK: preserve failure details across a no-op correction and rerun checks",
+  { skip: !isolation },
+  (t) => {
+    const f = fixture(t);
+    f.c.retries = 2;
+    f.c.test = "sh check.sh";
+    f.save();
+    f.prepare();
+    writeFileSync(
+      join(f.root, "check.sh"),
+      `if ! grep -q revised convert.cjs; then
+  echo 'runner warning' >&2
+  node -e 'console.log("ok noise\\n".repeat(3000)); console.log("not ok 7 - DF_1_AC_4\\n  location: scene.test.js:95\\n  expected: function\\n  actual: undefined"); console.log("ok noise\\n".repeat(3000))'
+  exit 1
+fi
+node --test convert.test.cjs`,
+    );
+    f.git("add", "check.sh");
+    f.git("commit", "-m", "test fixture");
+    const pi = join(f.temp, "pi");
+    writeFileSync(
+      pi,
+      readFileSync(pi, "utf8").replace(
+        "   set -e",
+        `   set -e
+   if [ -f convert.cjs ]; then
+     for detail in 'not ok 7 - DF_1_AC_4' 'scene.test.js:95' 'expected: function' 'actual: undefined' 'runner warning'; do
+       case "$*" in *"$detail"*) ;; *) exit 23;; esac
+     done
+     case "$*" in *'No file changes'*) echo '// revised' >> convert.cjs;; esac
+     echo 'Correction attempted'; exit 0
+   fi`,
+      ),
+    );
+    assert.match(
+      f.cmd(f.root, "./factory", ["work", "--once"]),
+      /Review: factory/,
+    );
+    const reports = join(f.root, ".factory/reports");
+    const dir = join(
+      reports,
+      readdirSync(reports).find((n) => /^\d+-1$/.test(n))!,
+    );
+    const log = readFileSync(join(dir, "test-1.log"), "utf8");
+    assert.equal(log.match(/ok noise/g)?.length, 6000);
+    assert.match(log, /runner warning/);
+    const result = JSON.parse(readFileSync(join(dir, "result.json"), "utf8"));
+    assert.equal(result.reviews.length, 2);
+    assert.equal(result.status, "in-review");
+  },
+);
+
+test(
+  "REQ-FEEDBACK: a no-op cannot borrow review retries after a lint failure",
+  { skip: !isolation },
+  (t) => {
+    const f = fixture(t);
+    f.c.retries = 1;
+    f.c.reviews = 3;
+    f.c.lint = "echo 'lint failed' >&2; exit 2";
+    f.c.gates.lint = "active";
+    f.save();
+    f.prepare();
+    const output = f.cmd(f.root, "./factory", ["work", "--once"], "", 1);
+    assert.equal(output.match(/implementing on factory/g)?.length, 2);
+    assert.match(
+      output,
+      /Developer made no file changes[\s\S]*lint-1.log[\s\S]*stderr:\nlint failed/,
+    );
+    assert.doesNotMatch(output, /Review: factory/);
+    assert.match(
+      readFileSync(join(f.root, ".scratch/1.md"), "utf8"),
+      /^Status: blocked/,
+    );
+  },
+);
+
+test(
+  "REQ-FEEDBACK: no-op after rejection retains the verdict and respects review limits",
+  { skip: !isolation },
+  (t) => {
+    const f = fixture(t);
+    f.c.retries = 3;
+    f.c.reviews = 1;
+    f.save();
+    const pi = join(f.temp, "pi");
+    writeFileSync(
+      pi,
+      readFileSync(pi, "utf8").replace(
+        "*) echo APPROVED;;",
+        "*) echo 'Missing a negative example';;",
+      ),
+    );
+    f.prepare();
+    const output = f.cmd(f.root, "./factory", ["work", "--once"], "", 1);
+    assert.equal(output.match(/implementing on factory/g)?.length, 2);
+    assert.match(
+      output,
+      /Developer made no file changes. Missing a negative example/,
+    );
+    assert.doesNotMatch(output, /Review: factory/);
+  },
+);
+
+test(
   "failed tests stop the job and preserve worktree",
   { skip: !isolation },
   (t) => {

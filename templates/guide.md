@@ -20,6 +20,8 @@ The worker checks the fields, waits for dependencies and asks a separate planner
 
 For ticket 7, the test for `AC-1` must be named `DF_7_AC_1` (pytest: `test_DF_7_AC_1`). The developer agent receives the exact names. The runner must print one passing result for each name: TAP `ok 1 - DF_7_AC_1`, Node `✔ DF_7_AC_1` or pytest `test_converter.py::test_DF_7_AC_1 PASSED`. Other runners need a compatible reporter. Each name must occur in a single tracked test source. An empty successful command, unrelated tests and skipped tests do not count.
 
+If a check fails, inspect `.factory/reports/<run>/test-1.log` or `lint-1.log` for the first implementation attempt. Later attempts use `-2`, `-3`, etc. Logs contain both captured streams (8 MiB process capture limit) and may include sensitive diagnostics. The developer receives bounded failure excerpts, not the entire log for large runs. Corrections without edits use the remaining retry budget and cannot proceed to review.
+
 Open `.factory/reports/<run>/evidence.md` to follow the requirement to its commit and each passing test. On GitHub the same table appears in the PR and `result.json` records its URL. `requirement.md` preserves the approved ticket locally; keep reports private. Review the assertions, not just the green result. After any new commit rerun verification before merging: the evidence applies only to the recorded commit.
 
 ## Adjusting the project
