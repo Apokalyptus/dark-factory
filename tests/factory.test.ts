@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { stringify, parse } from "yaml";
 import { defaults } from "../templates/shared.ts";
+import { developerPatch } from "../templates/developer-patch.ts";
 import { generate } from "../src/generate.ts";
 import { activeRules, assess, missingDetails } from "../templates/readiness.ts";
 import { criteria, verifyTests } from "../templates/evidence.ts";
@@ -157,6 +158,66 @@ esac\n`,
   };
   return { temp, c, root, config, save, setup, git, cmd, prepare };
 }
+const isolation =
+  spawnSync("bwrap", ["--unshare-all", "--ro-bind", "/", "/", "true"])
+    .status === 0;
+test("REQ-PATCH-JSON: preserve escapes and reject ambiguous repairs", () => {
+  const files = [{ path: "test.js", content: '"quoted" \\n\r\n\tend\\' }];
+  const valid = JSON.stringify({ files }, null, 2);
+  assert.deepEqual(developerPatch(valid), { files, repaired: false });
+  const raw = valid.replace("\\r\\n\\t", "\r\n\t");
+  assert.deepEqual(developerPatch(raw), { files, repaired: true });
+  assert.equal(developerPatch(raw.replace("test.js", "test\n.js")), undefined);
+  assert.equal(developerPatch(raw.slice(0, -1)), undefined);
+  assert.equal(developerPatch('{"files":[]}'), undefined);
+});
+for (const mode of ["newline", "retry", "exhausted", "disabled"]) {
+  test(`REQ-PATCH-JSON: ${mode}`, { skip: !isolation }, (t) => {
+    const f = fixture(t);
+    f.c.retries = mode === "disabled" ? 0 : 2;
+    f.save();
+    const pi = join(f.temp, "pi");
+    const original = readFileSync(pi, "utf8");
+    const calls = join(f.temp, "calls");
+    writeFileSync(
+      pi,
+      original
+        .replace(
+          "*'coordinator writes'*)",
+          `*'coordinator writes'*)
+      echo call >> "$HOME/calls"
+      if [ '${mode}' != newline ] && { [ '${mode}' != retry ] || [ "$(wc -l < "$HOME/calls")" = 1 ]; }; then
+        echo '{"files":['; exit 0
+      fi
+    `,
+        )
+        .replace(
+          "module.exports =",
+          mode === "newline"
+            ? "// raw newline\nmodule.exports ="
+            : "module.exports =",
+        ),
+    );
+    f.prepare();
+    const blocked = mode === "exhausted" || mode === "disabled";
+    const output = f.cmd(
+      f.root,
+      "./factory",
+      ["work", "--once"],
+      "",
+      blocked ? 1 : 0,
+    );
+    assert.match(
+      output,
+      blocked ? /Invalid developer JSON/ : /Review: factory\/issue-1-/,
+    );
+    assert.equal(
+      readFileSync(calls, "utf8").trim().split("\n").length,
+      mode === "retry" || mode === "exhausted" ? 2 : 1,
+    );
+  });
+}
+
 test("preview, cancel and guided input never write before approval", (t) => {
   const f = fixture(t);
   const preview = f.setup(["--dry-run"]);
@@ -412,9 +473,6 @@ test("REQ-BRANCH-SANITY AC-1: halt before checkout for dirty, locked, wrong base
   f.git("commit", "-am", "switch repository without setup");
   assert.match(sanity(), /does not match the setup manifest/);
 });
-const isolation =
-  spawnSync("bwrap", ["--unshare-all", "--ro-bind", "/", "/", "true"])
-    .status === 0;
 test(
   "GitHub adapter requests a ticket branch and PR, never merges (offline doubles)",
   { skip: !isolation },

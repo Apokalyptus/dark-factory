@@ -21,6 +21,10 @@ This project follows Semantic Versioning. Release notes use Keep a Changelog cat
 
 - Worker tickets require readiness fields and numbered acceptance criteria. A successful test exit alone no longer permits publication. See `templates/guide.md` for the expected reporter output.
 
+### Fixed
+
+- Escape raw line breaks and tabs in developer JSON strings before validation. Invalid responses can use one existing retry without bypassing file protections or quality checks.
+
 ### Known limitations
 
 - Linux worker checks require bubblewrap. Real AI and hosted GitHub acceptance trials are pending. No automatic migration or merge.
