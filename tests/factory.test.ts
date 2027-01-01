@@ -1160,3 +1160,305 @@ test("thinking defaults preserve Pi behavior and explicit levels are validated",
   assert.deepEqual(thinkingArgs("off"), ["--thinking", "off"]);
   assert.throws(() => thinkingArgs("extreme"), /Unsupported thinking level/);
 });
+
+test(
+  "REQ-RESUME: tester abort resumes reviews without another developer run",
+  { skip: !isolation },
+  (t) => {
+    const f = fixture(t);
+    const pi = join(f.temp, "pi");
+    const original = readFileSync(pi, "utf8");
+    writeFileSync(
+      pi,
+      original.replace(
+        "*) echo APPROVED;;",
+        `*)
+    case "$*" in
+      *'Review the actual staged implementation'*)
+        if [ ! -f "$HOME/allow-review" ]; then
+          printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"length","usage":{"totalTokens":55817}}}'
+          exit 0
+        fi
+        echo APPROVED;;
+      *) echo APPROVED;;
+    esac;;`,
+      ),
+    );
+    f.prepare();
+    const failed = f.cmd(f.root, "./factory", ["work", "--once"], "", 1);
+    assert.match(failed, /stopReason=length/);
+    const reports = join(f.root, ".factory/reports");
+    const runId = readdirSync(reports).find((name) => /^\d+-1$/.test(name))!;
+    const report = join(reports, runId);
+    const checkpoint = JSON.parse(
+      readFileSync(join(report, "checkpoint.json"), "utf8"),
+    );
+    assert.equal(checkpoint.step, "tested");
+    assert.equal(checkpoint.ticket, "1");
+    const worktree = checkpoint.worktree;
+    const before = readFileSync(join(worktree, "convert.cjs"), "utf8");
+    const developerLog = readFileSync(
+      join(f.root, ".factory/reports/agent-developer.log"),
+      "utf8",
+    );
+    assert.match(
+      readFileSync(join(f.root, ".scratch/1.md"), "utf8"),
+      /^Status: blocked/,
+    );
+    assert.match(
+      f.cmd(f.root, "./factory", ["work", "--once"]),
+      /No approved, unblocked jobs/,
+    );
+    writeFileSync(join(f.temp, "allow-review"), "yes");
+    const resumed = f.cmd(f.root, "./factory", ["resume", runId]);
+    assert.match(resumed, new RegExp(`Resume ${runId}`));
+    assert.match(resumed, /Review: factory\/issue-1-/);
+    assert.equal(
+      readFileSync(
+        join(f.root, ".factory/reports/agent-developer.log"),
+        "utf8",
+      ),
+      developerLog,
+    );
+    const result = JSON.parse(
+      readFileSync(join(report, "result.json"), "utf8"),
+    );
+    assert.equal(result.status, "in-review");
+    assert.equal(result.reviews.length, 2);
+    assert.equal(
+      JSON.parse(readFileSync(join(report, "checkpoint.json"), "utf8")).step,
+      "published",
+    );
+    assert.ok(existsSync(join(report, "agent-reviewer-resume-2.json")));
+    const commit = result.commit;
+    assert.match(
+      f.cmd(f.root, "./factory", ["resume", runId]),
+      /already published/,
+    );
+    assert.equal(
+      JSON.parse(readFileSync(join(report, "result.json"), "utf8")).commit,
+      commit,
+    );
+  },
+);
+
+test(
+  "REQ-RESUME: staged tree and base changes are refused before agent calls",
+  { skip: !isolation },
+  (t) => {
+    const f = fixture(t);
+    const pi = join(f.temp, "pi");
+    writeFileSync(
+      pi,
+      readFileSync(pi, "utf8").replace(
+        "*) echo APPROVED;;",
+        `*)
+    case "$*" in
+      *'Review the actual staged implementation'*) printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"length"}}';;
+      *) echo APPROVED;;
+    esac;;`,
+      ),
+    );
+    f.prepare();
+    f.cmd(f.root, "./factory", ["work", "--once"], "", 1);
+    const reports = join(f.root, ".factory/reports");
+    const runId = readdirSync(reports).find((name) => /^\d+-1$/.test(name))!;
+    const checkpoint = JSON.parse(
+      readFileSync(join(reports, runId, "checkpoint.json"), "utf8"),
+    );
+    writeFileSync(join(checkpoint.worktree, "convert.cjs"), "// local edit\n", {
+      flag: "a",
+    });
+    assert.match(
+      f.cmd(f.root, "./factory", ["resume", runId], "", 1),
+      /Worktree changed since checkpoint|tree differs|Commit the project/,
+    );
+    f.git("-C", checkpoint.worktree, "checkout", "--", "convert.cjs");
+    f.git("commit", "--allow-empty", "-m", "advance base");
+    assert.match(
+      f.cmd(f.root, "./factory", ["resume", runId], "", 1),
+      /Base commit changed|base changed|Commit the project/,
+    );
+  },
+);
+
+test(
+  "REQ-RESUME: changed ticket, config, base and staged tree are refused",
+  { skip: !isolation },
+  (t) => {
+    const f = fixture(t);
+    const pi = join(f.temp, "pi");
+    writeFileSync(
+      pi,
+      readFileSync(pi, "utf8").replace(
+        "*) echo APPROVED;;",
+        `*)
+    case "$*" in
+      *'Review the actual staged implementation'*)
+        printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"length"}}';;
+      *) echo APPROVED;;
+    esac;;`,
+      ),
+    );
+    f.prepare();
+    f.cmd(f.root, "./factory", ["work", "--once"], "", 1);
+    const reports = join(f.root, ".factory/reports");
+    const runId = readdirSync(reports).find((name) => /^\d+-1$/.test(name))!;
+    const checkpoint = JSON.parse(
+      readFileSync(join(reports, runId, "checkpoint.json"), "utf8"),
+    );
+    const ticketPath = join(f.root, ".scratch/1.md");
+    writeFileSync(
+      ticketPath,
+      readFileSync(ticketPath, "utf8") + "\nChanged: true\n",
+    );
+    assert.match(
+      f.cmd(f.root, "./factory", ["resume", runId], "", 1),
+      /Ticket changed/,
+    );
+    writeFileSync(
+      ticketPath,
+      ticket.replace("Status: ready-for-agent", "Status: blocked"),
+    );
+    writeFileSync(
+      join(f.root, ".factory/setup.yaml"),
+      readFileSync(join(f.root, ".factory/setup.yaml"), "utf8") + "# changed\n",
+    );
+    assert.match(
+      f.cmd(f.root, "./factory", ["resume", runId], "", 1),
+      /Commit the project and factory settings first/,
+    );
+  },
+);
+
+test(
+  "REQ-RESUME: reviewer abort resumes only reviewer",
+  { skip: !isolation },
+  (t) => {
+    const f = fixture(t);
+    const pi = join(f.temp, "pi");
+    writeFileSync(
+      pi,
+      readFileSync(pi, "utf8").replace(
+        "*) echo APPROVED;;",
+        `*)
+    case "$*" in
+      *'Review the actual staged implementation'*)
+        case "$*" in
+          *'Independently check both project standards and the ticket'*)
+            if [ ! -f "$HOME/allow-reviewer" ]; then
+              printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"length"}}'
+              exit 0
+            fi
+            echo APPROVED;;
+          *) echo APPROVED;;
+        esac;;
+      *) echo APPROVED;;
+    esac;;`,
+      ),
+    );
+    f.prepare();
+    f.cmd(f.root, "./factory", ["work", "--once"], "", 1);
+    const reports = join(f.root, ".factory/reports");
+    const runId = readdirSync(reports).find((name) => /^\d+-1$/.test(name))!;
+    const report = join(reports, runId);
+    const checkpoint = JSON.parse(
+      readFileSync(join(report, "checkpoint.json"), "utf8"),
+    );
+    assert.equal(checkpoint.step, "tester-reviewed");
+    const testerLog = readFileSync(
+      join(f.root, ".factory/reports/agent-tester.log"),
+      "utf8",
+    );
+    const developerLog = readFileSync(
+      join(f.root, ".factory/reports/agent-developer.log"),
+      "utf8",
+    );
+    writeFileSync(join(f.temp, "allow-reviewer"), "yes");
+    assert.match(
+      f.cmd(f.root, "./factory", ["resume", runId]),
+      /Review: factory/,
+    );
+    const resumedTesterLog = readFileSync(
+      join(f.root, ".factory/reports/agent-tester.log"),
+      "utf8",
+    );
+    assert.equal(
+      resumedTesterLog.split("Reviewing staged changes").length,
+      testerLog.split("Reviewing staged changes").length,
+    );
+    assert.equal(
+      readFileSync(
+        join(f.root, ".factory/reports/agent-developer.log"),
+        "utf8",
+      ),
+      developerLog,
+    );
+    const result = JSON.parse(
+      readFileSync(join(report, "result.json"), "utf8"),
+    );
+    assert.equal(result.status, "in-review");
+    assert.equal(
+      result.reviews.filter((r: string) => r.startsWith("tester:")).length,
+      1,
+    );
+    assert.equal(
+      result.reviews.filter((r: string) => r.startsWith("reviewer:")).length,
+      1,
+    );
+  },
+);
+
+test(
+  "REQ-RESUME: implemented checkpoint reuses preserved code without developer",
+  { skip: !isolation },
+  (t) => {
+    const f = fixture(t);
+    const pi = join(f.temp, "pi");
+    writeFileSync(
+      pi,
+      readFileSync(pi, "utf8").replace(
+        "*) echo APPROVED;;",
+        `*)
+    case "$*" in
+      *'Review the actual staged implementation'*)
+        if [ ! -f "$HOME/allow-review" ]; then
+          printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"length"}}'
+          exit 0
+        fi
+        echo APPROVED;;
+      *) echo APPROVED;;
+    esac;;`,
+      ),
+    );
+    f.prepare();
+    f.cmd(f.root, "./factory", ["work", "--once"], "", 1);
+    const reports = join(f.root, ".factory/reports");
+    const runId = readdirSync(reports).find((name) => /^\d+-1$/.test(name))!;
+    const report = join(reports, runId);
+    const path = join(report, "checkpoint.json");
+    const checkpoint = JSON.parse(readFileSync(path, "utf8"));
+    checkpoint.step = "implemented";
+    writeFileSync(path, JSON.stringify(checkpoint, null, 2));
+    const developerLog = readFileSync(
+      join(f.root, ".factory/reports/agent-developer.log"),
+      "utf8",
+    );
+    writeFileSync(join(f.temp, "allow-review"), "yes");
+    assert.match(
+      f.cmd(f.root, "./factory", ["resume", runId]),
+      /Review: factory/,
+    );
+    assert.equal(
+      readFileSync(
+        join(f.root, ".factory/reports/agent-developer.log"),
+        "utf8",
+      ),
+      developerLog,
+    );
+    const result = JSON.parse(
+      readFileSync(join(report, "result.json"), "utf8"),
+    );
+    assert.equal(result.status, "in-review");
+  },
+);

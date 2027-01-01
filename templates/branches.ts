@@ -100,9 +100,10 @@ export function branchGuard(root: string, config: Config) {
       ticket?: string;
       expected?: string;
       ownBranch?: string;
+      resume?: boolean;
     } = {},
   ) {
-    const { advance, ticket, expected, ownBranch } = options;
+    const { advance, ticket, expected, ownBranch, resume } = options;
     let head = checkLocal();
     const refs = remoteHeads();
     if (expected && head !== expected)
@@ -149,7 +150,7 @@ export function branchGuard(root: string, config: Config) {
     if (ticket) {
       const branches = [...localHeads().keys()]
         .filter((b) => b !== ownBranch)
-        .concat([...refs.keys()]);
+        .concat([...refs.keys()].filter((b) => b !== ownBranch));
       let openPR = false;
       if (online) {
         const pulls: {
@@ -182,9 +183,9 @@ export function branchGuard(root: string, config: Config) {
         base,
         current: base,
         dirty: false,
-        ticket,
+        ticket: resume ? undefined : ticket,
         branches,
-        openPR,
+        openPR: resume ? false : openPR,
       });
     }
     return head;
