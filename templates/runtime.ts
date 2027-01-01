@@ -17,10 +17,11 @@ import {
   showStatus,
   watchCockpit,
 } from "./cockpit.ts";
-import { runPiStream } from "./pi-stream.ts";
+import { AgentRunError, runPiStream } from "./pi-stream.ts";
+import { reviewContext } from "./review-context.ts";
 import { createInterface } from "node:readline/promises";
 import { parse } from "yaml";
-import { modelReady, workerModelArgs } from "./pi-provider.ts";
+import { modelReady, thinkingArgs, workerModelArgs } from "./pi-provider.ts";
 import { developerCommand, stageDeveloperChanges } from "./developer.ts";
 import {
   activeRules,
@@ -281,6 +282,7 @@ async function ready(job: Job, report: string, timeout: number) {
           "--no-skills",
           "--no-tools",
           ...workerModelArgs(config.models.planner),
+          ...thinkingArgs(config.thinking.planner),
           "-p",
           "--",
           readinessPrompt(job, rules),
@@ -357,7 +359,7 @@ async function processJob(job: Job) {
     if (left < 1) throw Error("Job time limit reached");
     return left;
   };
-  const ai = (role: Role, instruction: string) =>
+  const ai = (role: Role, instruction: string, diagnosticName?: string) =>
     runPiStream(
       dir,
       [
@@ -375,6 +377,7 @@ async function processJob(job: Job) {
             ? currentModel()
             : config.models[role],
         ),
+        ...thinkingArgs(config.thinking[role]),
         "-p",
         "--",
         `${text(role)}\nTicket:\n${job.body}\n${instruction}`,
@@ -382,6 +385,7 @@ async function processJob(job: Job) {
       remaining(),
       (chunk) => reporter.stream(role, chunk),
       role === "developer" ? developerCommand(dir) : undefined,
+      diagnosticName ? join(report, diagnosticName) : undefined,
     );
   remaining();
   guard.inspect({ ticket: job.id, expected: startCommit });
@@ -486,10 +490,36 @@ async function processJob(job: Job) {
       }
       if (tree !== git(dir, "write-tree") || git(dir, "diff", "--name-only"))
         throw Error("Tests changed tracked files; inspect the worktree.");
-      const instruction = `Inspect the staged diff and these passing tests. Verify each test actually exercises the corresponding feature and asserts the expected outcome. Reject missing coverage, unrelated or vacuous assertions and simulated test output. Reply with exactly APPROVED or give reasons for rejection.\n${JSON.stringify(evidence.cases)}\n${diff}`;
+      const context = reviewContext(dir, job.body, evidence.cases, diff);
+      writeFileSync(
+        join(report, `review-context-${attempt}.json`),
+        JSON.stringify(
+          {
+            files: context.files,
+            diffBytes: context.diffBytes,
+            promptBytes: context.promptBytes,
+          },
+          null,
+          2,
+        ),
+        { mode: 0o600 },
+      );
       for (const role of ["tester", "reviewer"] as const) {
-        reporter.report(role, "working", "Reviewing staged diff", job.id);
-        feedback = await ai(role, instruction);
+        reporter.report(role, "working", "Reviewing staged changes", job.id);
+        try {
+          feedback = await ai(
+            role,
+            context.prompt,
+            `agent-${role}-${attempt}.json`,
+          );
+        } catch (error) {
+          if (error instanceof AgentRunError) {
+            result.tests.push(
+              `${role} diagnostics: ${JSON.stringify(error.diagnostic)}`,
+            );
+          }
+          throw error;
+        }
         result.reviews.push(`${role}: ${feedback}`);
         reporter.log(role, feedback, job.id);
         if (feedback !== "APPROVED") {

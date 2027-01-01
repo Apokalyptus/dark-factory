@@ -29,6 +29,11 @@ This project follows Semantic Versioning. Release notes use Keep a Changelog cat
 
 - Save per-attempt check output and pass failure context from both stdout and stderr to the developer. Corrections without edits retain their original feedback and respect the configured retry limits.
 
+### Added
+
+- Optional per-role thinking levels in Advanced setup, with `default` preserving existing behavior.
+- Structured agent termination diagnostics and bounded review prompts with file maps for large changes.
+
 ### Known limitations
 
 - Linux worker checks require bubblewrap. Real AI and hosted GitHub acceptance trials are pending. No automatic migration or merge.
