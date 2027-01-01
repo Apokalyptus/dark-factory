@@ -1,3 +1,4 @@
+import { modelReady, vibeCatalog } from "../templates/pi-provider.ts";
 import { createInterface } from "node:readline";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve, join } from "node:path";
@@ -8,7 +9,6 @@ import {
   model,
   currentModel,
   output,
-  probe,
   github,
   skill,
   schema,
@@ -167,17 +167,7 @@ export async function survey(ui: UI, target?: string, previous?: Config) {
       c.install,
     );
   const selected = currentModel();
-  const available =
-    selected &&
-    probe(
-      process.cwd(),
-      "pi",
-      "auth",
-      "check",
-      "--model",
-      selected,
-      "--no-refresh",
-    ).status === 0;
+  const available = modelReady(process.cwd(), selected);
   console.log(
     "Pi default: " +
       (selected || "not yet selected") +
@@ -197,6 +187,8 @@ export async function survey(ui: UI, target?: string, previous?: Config) {
       .slice(1)
       .map((l) => l.trim().split(/\s+/).slice(0, 2).join("/"))
       .filter((v) => model.safeParse(v).success);
+    for (const id of vibeCatalog(process.cwd()))
+      if (model.safeParse(id).success && !list.includes(id)) list.push(id);
     const showList = () =>
       console.log(
         list.length

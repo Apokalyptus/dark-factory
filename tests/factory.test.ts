@@ -218,6 +218,79 @@ for (const mode of ["newline", "retry", "exhausted", "disabled"]) {
   });
 }
 
+test(
+  "REQ-VIBE: check the authenticated catalog and load only the matching worker provider",
+  { skip: !isolation },
+  (t) => {
+    const f = fixture(t);
+    const home = join(f.temp, "pi-home");
+    const ext = join(home, "npm/node_modules/pi-mistral-vibe");
+    mkdirSync(ext, { recursive: true });
+    writeFileSync(join(ext, "package.json"), "{}");
+    const id = "mistral-5-flash";
+    writeFileSync(
+      join(home, "settings.json"),
+      JSON.stringify({ defaultProvider: "mistral-vibe", defaultModel: id }),
+    );
+    f.c.models.developer = `mistral-vibe/${id}`;
+    f.c.models.reviewer = "fake/test";
+    f.save();
+    const pi = join(f.temp, "pi");
+    writeFileSync(
+      pi,
+      readFileSync(pi, "utf8").replace(
+        'case "$1" in',
+        `
+if [ "$1" = --mode ]; then
+  case " $* " in *' --no-extensions '*) ;; *) exit 5;; esac
+  case " $* " in
+    *' --model mistral-vibe/'*)
+      case " $* " in *" --extension $PI_CODING_AGENT_DIR/npm/node_modules/pi-mistral-vibe "*) ;; *) exit 6;; esac
+      if [ "$2" = rpc ]; then
+        read -r request
+        [ "$request" = '{"type":"get_available_models"}' ] || exit 7
+        cat "$HOME/catalog"; exit 0
+      fi
+      echo vibe >> "$HOME/providers";;
+    *' --extension '*) exit 8;;
+    *) echo native >> "$HOME/providers";;
+  esac
+fi
+case "$1" in`,
+      ),
+    );
+    const catalog = (ids: string[]) =>
+      writeFileSync(
+        join(f.temp, "catalog"),
+        JSON.stringify({
+          type: "response",
+          command: "get_available_models",
+          success: true,
+          data: { models: ids.map((id) => ({ provider: "mistral-vibe", id })) },
+        }) + "\n",
+      );
+    catalog([id]);
+    f.prepare();
+    for (const ids of [["mistral-vibe-cli-latest"], ["other"]]) {
+      catalog(ids);
+      assert.match(
+        f.cmd(f.root, "./factory", ["doctor"], "", 1),
+        /Cannot verify mistral-vibe/,
+      );
+    }
+    assert.ok(!existsSync(join(f.temp, "providers")));
+    catalog([id]);
+    assert.match(
+      f.cmd(f.root, "./factory", ["work", "--once"]),
+      /Review: factory\/issue-1-/,
+    );
+    assert.equal(
+      readFileSync(join(f.temp, "providers"), "utf8"),
+      "vibe\nvibe\nvibe\nnative\n",
+    );
+  },
+);
+
 test("preview, cancel and guided input never write before approval", (t) => {
   const f = fixture(t);
   const preview = f.setup(["--dry-run"]);

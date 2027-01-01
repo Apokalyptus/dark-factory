@@ -17,6 +17,8 @@ This project follows Semantic Versioning. Release notes use Keep a Changelog cat
 - Builder CI workflow (`.github/workflows/builder.yml`) running type checks and isolated tests on pull requests.
 - Herdr project cockpit (`./factory cockpit`) creating/reusing a `factory: <project>` workspace with `overview` and per-agent role tabs, live agent status reporting (`idle`, `working`, `blocked`) and `./factory status`.
 
+- Mistral Vibe model discovery, non-inference readiness checks and selective provider loading in workers.
+
 ### Changed
 
 - Worker tickets require readiness fields and numbered acceptance criteria. A successful test exit alone no longer permits publication. See `templates/guide.md` for the expected reporter output.

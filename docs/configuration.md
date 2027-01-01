@@ -21,6 +21,12 @@ Run `./setup` to generate `.factory/setup.yaml`. It is plain text: use spaces fo
 
 Project workflows take effect after a human commits and pushes them. Active local tests and lint generate an Actions workflow for npm projects with a lockfile. Dependabot can generate weekly npm updates. CodeQL generation is limited to detected public JavaScript/TypeScript projects; private requests stay pending. Required approvals are a manual branch-protection task. Check the repository's Actions and Security settings, plan, billing and permissions yourself; a generated file is not proof GitHub will run it. Existing workflows are not deleted if you turn a feature off.
 
+## Mistral Vibe
+
+For example, select `mistral-vibe/mistral-5-flash` if your account has access. Use a trusted user installation of `npm:pi-mistral-vibe` in Pi's agent directory (`$PI_CODING_AGENT_DIR/npm/node_modules` or `~/.pi/agent/npm/node_modules`). In Pi, use `/login mistral-vibe` and `/mistral-vibe-refresh`. The builder does not install this extension or store its key.
+
+Model selection and `./factory doctor` use Pi's RPC catalog for this provider. This can contact Mistral without sending a prompt. The offline fallback entry alone does not establish access. A catalog entry does not guarantee available credits. Workers keep automatic extension discovery disabled and opt into this provider only for matching roles, including a matching Pi default. Other extension providers are not automatically trusted.
+
 ## Adding a role-specific model
 
 In Advanced setup, use the same numbered list for all roles. For example, choose `1` for everyone, then `2` for the reviewer. Enter keeps the displayed value; `default` uses Pi's own settings. Type `?` to see the list again. A wrong number repeats only that question.
