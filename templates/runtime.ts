@@ -6,7 +6,7 @@ import {
   readdirSync,
   lstatSync,
 } from "node:fs";
-import { join, dirname, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { exec, git } from "./commands.ts";
 import { branchGuard } from "./branches.ts";
 import { cleanup } from "./cleanup.ts";
@@ -20,7 +20,7 @@ import { runPiStream } from "./pi-stream.ts";
 import { createInterface } from "node:readline/promises";
 import { parse } from "yaml";
 import { modelReady, workerModelArgs } from "./pi-provider.ts";
-import { developerPatch } from "./developer-patch.ts";
+import { developerCommand, stageDeveloperChanges } from "./developer.ts";
 import {
   activeRules,
   assess,
@@ -240,27 +240,6 @@ function check(dir: string, command: string, timeout: number) {
     true,
   );
 }
-function apply(dir: string, files: { path: string; content: string }[]) {
-  for (const f of files) {
-    const parts = f.path.split("/");
-    if (
-      parts.some((p) => !p || p.startsWith(".") || p.includes("\\")) ||
-      ["factory", "AGENTS.md", "node_modules"].includes(parts[0]) ||
-      /\.(pem|key)$/i.test(f.path)
-    )
-      throw Error("Refusing protected file " + f.path);
-    let p = dir;
-    for (const part of parts) {
-      p = join(p, part);
-      const st = lstatSync(p, { throwIfNoEntry: false });
-      if (st && (st.isSymbolicLink() || (st.isFile() && st.nlink > 1)))
-        throw Error("Refusing linked path " + f.path);
-    }
-    mkdirSync(dirname(p), { recursive: true });
-    writeFileSync(p, f.content);
-    git(dir, "add", "--", f.path);
-  }
-}
 async function ready(job: Job, report: string, timeout: number) {
   const policy = read(policyFile);
   const rules = activeRules(policy);
@@ -371,14 +350,21 @@ async function processJob(job: Job) {
         "--no-skills",
         ...skills(),
         "--tools",
-        "read,grep,find,ls",
-        ...workerModelArgs(config.models[role]),
+        role === "developer"
+          ? "read,grep,find,ls,edit,write"
+          : "read,grep,find,ls",
+        ...workerModelArgs(
+          role === "developer" && config.models[role] === "default"
+            ? currentModel()
+            : config.models[role],
+        ),
         "-p",
         "--",
         `${text(role)}\nTicket:\n${job.body}\n${instruction}`,
       ],
       remaining(),
       (chunk) => reporter.stream(role, chunk),
+      role === "developer" ? developerCommand(dir) : undefined,
     );
   remaining();
   guard.inspect({ ticket: job.id, expected: startCommit });
@@ -392,8 +378,7 @@ async function processJob(job: Job) {
     git(root, "worktree", "add", "-b", branch, dir, startCommit);
     let feedback = "",
       failed = 0,
-      rejected = 0,
-      retriedFormat = false;
+      rejected = 0;
     for (;;) {
       console.log(`Ticket ${job.id}: implementing on ${branch}`);
       reporter.report(
@@ -402,34 +387,11 @@ async function processJob(job: Job) {
         `Implementing on ${branch}`,
         job.id,
       );
-      const changes = developerPatch(
-        await ai(
-          "developer",
-          `You have read-only tools. The coordinator writes your answer. Return ONLY raw JSON {"files":[{"path":"relative/file","content":"entire file text"}]}. Escape newlines, tabs, quotes and backslashes inside JSON strings. No markdown. No dot paths, secrets, or automation changes. Test command: ${config.test}. For each criterion, add a real behavioral test with the exact name after the arrow (pytest: prefix test_). Include each literal name in one test source only. Do not print fake pass records.\n${testContract}\n${feedback}`,
-        ),
+      await ai(
+        "developer",
+        `Use edit and write directly in this worktree. Inspect existing files and prior changes first. Return a short summary, not file contents. No dot paths, secrets, deletions or automation changes. The coordinator stages changes and runs: ${config.test}. For each criterion, add a real behavioral test with the exact name after the arrow (pytest: prefix test_). Include each literal name in one test source only. Do not print fake pass records.\n${testContract}\n${feedback}`,
       );
-      if (!changes) {
-        if (retriedFormat || ++failed > config.retries)
-          throw Error(
-            "Invalid developer JSON: expected a files array with path and content strings. No format retries left.",
-          );
-        retriedFormat = true;
-        reporter.log(
-          "developer",
-          "Invalid developer JSON; requesting one replacement.",
-          job.id,
-        );
-        feedback +=
-          "\nThe previous response was invalid JSON or did not match the files schema. Regenerate the complete patch as valid JSON.";
-        continue;
-      }
-      if (changes.repaired)
-        reporter.log(
-          "developer",
-          "Escaped raw whitespace in developer JSON strings.",
-          job.id,
-        );
-      apply(dir, changes.files);
+      stageDeveloperChanges(dir);
       const diff = git(dir, "diff", "--cached", "--no-ext-diff");
       if (!diff || Buffer.byteLength(diff) > 70000)
         throw Error("Diff empty or too large. Split this ticket.");
