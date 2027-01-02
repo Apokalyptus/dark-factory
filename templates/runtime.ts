@@ -24,6 +24,15 @@ import { parse } from "yaml";
 import { modelReady, thinkingArgs, workerModelArgs } from "./pi-provider.ts";
 import { developerCommand, stageDeveloperChanges } from "./developer.ts";
 import {
+  advanceCheckpoint,
+  checkpointEvidence,
+  initialCheckpoint,
+  writeCheckpoint,
+  type Checkpoint,
+} from "./checkpoint.ts";
+import { planResume } from "./resume.ts";
+import { worktreeHash } from "./worktree-state.ts";
+import {
   activeRules,
   assess,
   dependencies,
@@ -326,15 +335,51 @@ async function ready(job: Job, report: string, timeout: number) {
   reporter.report("planner", "idle", "Definition of Ready passed", job.id);
   return true;
 }
-async function processJob(job: Job) {
-  const start = Date.now(),
-    key = `${start}-${job.id}`,
-    branch = `factory/issue-${job.id}-${start}`,
-    dir = resolve(root, "..", `.${root.split("/").pop()}-${key}`),
+async function processJob(job: Job, resumeRunId?: string) {
+  const start = Date.now();
+  const resume = resumeRunId ? planResume(root, guard, resumeRunId) : undefined;
+  if (resume?.checkpoint.step === "published") {
+    console.log(resume.message);
+    return;
+  }
+  if (resume && resume.job.id !== job.id)
+    throw Error("Resume ticket mismatch.");
+  const key = resumeRunId ?? `${start}-${job.id}`,
+    branch = resume?.checkpoint.branch ?? `factory/issue-${job.id}-${start}`,
+    dir =
+      resume?.checkpoint.worktree ??
+      resolve(root, "..", `.${root.split("/").pop()}-${key}`),
     report = join(".factory/reports", key);
-  const startCommit = guard.inspect({ ticket: job.id });
+  const startCommit =
+    resume?.checkpoint.startCommit ?? guard.inspect({ ticket: job.id });
   mkdirSync(report, { recursive: true });
-  if (!(await ready(job, report, config.minutes * 60000))) return;
+  if (!resume && !(await ready(job, report, config.minutes * 60000))) return;
+  let checkpoint: Checkpoint;
+  if (resume) {
+    checkpoint = resume.checkpoint;
+    console.log(resume.message);
+  } else {
+    checkpoint = initialCheckpoint(
+      root,
+      job,
+      key,
+      startCommit,
+      branch,
+      dir,
+      base,
+      job.path ?? `https://github.com/${remote}/issues/${job.id}`,
+      new Date(start).toISOString(),
+    );
+    checkpoint.retries = { checks: config.retries, review: config.reviews };
+    writeCheckpoint(root, checkpoint);
+  }
+  const saveCheckpoint = (
+    step: Parameters<typeof advanceCheckpoint>[2],
+    update: Partial<Checkpoint> = {},
+    allowRetry = false,
+  ) => {
+    checkpoint = advanceCheckpoint(root, checkpoint, step, update, allowRetry);
+  };
   const result = {
     ticket: job.id,
     base,
@@ -348,10 +393,10 @@ async function processJob(job: Job) {
     worktree: dir,
     models: config.models,
     tests: [] as string[],
-    reviews: [] as string[],
+    reviews: [...checkpoint.reviews] as string[],
     status: "blocked",
     error: "",
-    pr: "",
+    pr: checkpoint.pr,
     seconds: 0,
   };
   const remaining = () => {
@@ -388,20 +433,183 @@ async function processJob(job: Job) {
       diagnosticName ? join(report, diagnosticName) : undefined,
     );
   remaining();
-  guard.inspect({ ticket: job.id, expected: startCommit });
-  state(job, "ready-for-agent", "in-progress");
+  guard.inspect({
+    ticket: job.id,
+    expected: startCommit,
+    ownBranch: branch,
+    resume: Boolean(resume),
+  });
+  if (!resume) state(job, "ready-for-agent", "in-progress");
   try {
+    if (resume) {
+      if (!job.path)
+        throw Error("GitHub resume is not enabled in this version.");
+      const current = read(job.path);
+      const blocked = job.body.replace(
+        /^Status: ready-for-agent/,
+        "Status: blocked",
+      );
+      const inProgress = job.body.replace(
+        /^Status: ready-for-agent/,
+        "Status: in-progress",
+      );
+      if (current !== blocked && current !== inProgress)
+        throw Error("Ticket status changed. Resume refused.");
+      state(
+        job,
+        current === blocked ? "blocked" : "in-progress",
+        "in-progress",
+      );
+    }
     writeFileSync(join(report, "requirement.md"), job.body);
     const required = criteria(job);
     const testContract = required
       .map((item) => `${item.id}: ${item.description} → ${item.test}`)
       .join("\n");
-    git(root, "worktree", "add", "-b", branch, dir, startCommit);
-    let feedback = "";
+    if (!resume) {
+      git(root, "worktree", "add", "-b", branch, dir, startCommit);
+      saveCheckpoint("worktree");
+    }
+    let feedback = checkpoint.feedback;
     let correction: "checks" | "review" | undefined;
-    const retries = { checks: config.retries, review: config.reviews };
-    let attempt = 0;
+    const retries = { ...checkpoint.retries };
+    let attempt = checkpoint.attempt;
     for (;;) {
+      if (resume && checkpoint.step === "implemented") {
+        stageDeveloperChanges(dir);
+        attempt++;
+        const tree = git(dir, "write-tree");
+        const diff = git(dir, "diff", "--cached", "--no-ext-diff");
+        if (!diff) throw Error("Checkpoint has no implementation to resume.");
+        if (tree !== checkpoint.tree)
+          throw Error(
+            "Checkpoint tree differs from staged worktree. Resume refused.",
+          );
+        if (worktreeHash(dir) !== checkpoint.worktreeHash)
+          throw Error("Worktree changed since checkpoint. Resume refused.");
+        saveCheckpoint(
+          "implemented",
+          { attempt, tree, worktreeHash: worktreeHash(dir) },
+          true,
+        );
+        checkpoint = advanceCheckpoint(
+          root,
+          checkpoint,
+          "tested",
+          {
+            attempt,
+            tree,
+            worktreeHash: worktreeHash(dir),
+          },
+          true,
+        );
+        continue;
+      }
+      if (
+        resume &&
+        ["tested", "tester-reviewed", "revalidated", "reviewed"].includes(
+          checkpoint.step,
+        )
+      ) {
+        const tree = git(dir, "write-tree");
+        if (worktreeHash(dir) !== checkpoint.worktreeHash)
+          throw Error("Worktree changed since checkpoint. Resume refused.");
+        if (tree !== checkpoint.tree)
+          throw Error(
+            "Checkpoint tree differs from staged worktree. Resume refused.",
+          );
+        const diff = git(dir, "diff", "--cached", "--no-ext-diff");
+        const started = Date.now();
+        const stdout = check(
+          dir,
+          config.test,
+          remaining(),
+          join(report, `test-resume-${attempt + 1}.log`),
+        );
+        reporter.log("tester", stdout, job.id);
+        const evidence: Evidence = {
+          tree,
+          command: config.test,
+          at: new Date(started).toISOString(),
+          durationMs: Date.now() - started,
+          outputHash: digest(stdout),
+          cases: verifyTests(required, stdout, (name) => {
+            const paths = probe(
+              dir,
+              "git",
+              "grep",
+              "--cached",
+              "-I",
+              "-l",
+              "-z",
+              "-E",
+              `(^|[^[:alnum:]_])(test_)?${name}([^[:alnum:]_]|$)`,
+              "--",
+              ".",
+              ":(exclude)*.md",
+              ":(exclude).factory/**",
+            );
+            return paths.status === 0 ? paths.stdout.replace(/\0$/, "") : "";
+          }),
+        };
+        result.tests.push(config.test + " passed (resume)");
+        result.evidence = evidence;
+        attempt++;
+        saveCheckpoint(
+          "revalidated",
+          {
+            attempt,
+            tree,
+            evidence,
+            reviews: result.reviews,
+            retries,
+            worktreeHash: worktreeHash(dir),
+          },
+          true,
+        );
+        const context = reviewContext(dir, job.body, evidence.cases, diff);
+        const startRole = ["tester-reviewed", "revalidated"].includes(
+          resume?.checkpoint.step ?? "",
+        )
+          ? 1
+          : 0;
+        if (resume?.checkpoint.step === "reviewed") {
+          feedback = "APPROVED";
+          break;
+        }
+        for (const role of (["tester", "reviewer"] as const).slice(startRole)) {
+          reporter.report(role, "working", "Reviewing staged changes", job.id);
+          feedback = await ai(
+            role,
+            context.prompt,
+            `agent-${role}-resume-${attempt}.json`,
+          );
+          result.reviews.push(`${role}: ${feedback}`);
+          saveCheckpoint(
+            role === "tester" ? "tester-reviewed" : "reviewed",
+            {
+              attempt,
+              tree,
+              evidence,
+              reviews: result.reviews,
+              feedback,
+              retries,
+              worktreeHash: worktreeHash(dir),
+            },
+            true,
+          );
+          reporter.log(role, feedback, job.id);
+          if (feedback !== "APPROVED") {
+            reporter.report(role, "blocked", "Changes requested", job.id);
+            break;
+          }
+          reporter.report(role, "idle", "Approved", job.id);
+        }
+        if (feedback === "APPROVED") break;
+        throw Error(
+          "Review rejected during resume. Inspect the checkpoint before correcting.",
+        );
+      }
       console.log(`Ticket ${job.id}: implementing on ${branch}`);
       reporter.report(
         "developer",
@@ -430,6 +638,11 @@ async function processJob(job: Job) {
       if (!diff || Buffer.byteLength(diff) > 70000)
         throw Error("Diff empty or too large. Split this ticket.");
       const tree = git(dir, "write-tree");
+      saveCheckpoint("implemented", {
+        attempt,
+        tree,
+        worktreeHash: worktreeHash(dir),
+      });
       reporter.log("developer", git(dir, "diff", "--cached", "--stat"), job.id);
       reporter.report("developer", "idle", "Changes staged", job.id);
       reporter.report("tester", "working", "Running automated tests", job.id);
@@ -468,6 +681,12 @@ async function processJob(job: Job) {
             return paths.status === 0 ? paths.stdout.replace(/\0$/, "") : "";
           }),
         };
+        saveCheckpoint("tested", {
+          attempt,
+          tree,
+          evidence,
+          worktreeHash: worktreeHash(dir),
+        });
         result.tests.push(config.test + " passed");
         if (config.gates.lint === "active") {
           check(
@@ -521,8 +740,28 @@ async function processJob(job: Job) {
           throw error;
         }
         result.reviews.push(`${role}: ${feedback}`);
+        saveCheckpoint(role === "tester" ? "tester-reviewed" : "reviewed", {
+          attempt,
+          tree,
+          evidence,
+          worktreeHash: worktreeHash(dir),
+          reviews: result.reviews,
+          feedback,
+          retries,
+        });
         reporter.log(role, feedback, job.id);
         if (feedback !== "APPROVED") {
+          saveCheckpoint(
+            "implemented",
+            {
+              attempt,
+              tree,
+              reviews: result.reviews,
+              feedback,
+              retries,
+            },
+            true,
+          );
           reporter.report(role, "blocked", "Changes requested", job.id);
           break;
         }
@@ -530,12 +769,25 @@ async function processJob(job: Job) {
       }
       if (feedback === "APPROVED") {
         result.evidence = evidence;
+        saveCheckpoint("reviewed", {
+          attempt,
+          tree,
+          evidence,
+          worktreeHash: worktreeHash(dir),
+          reviews: result.reviews,
+          feedback,
+          retries,
+        });
         break;
       }
       if (retries.review <= 0) throw Error("Review limit reached. See report.");
       correction = "review";
       retries.review--;
+      saveCheckpoint("implemented", { attempt, tree, feedback, retries }, true);
     }
+    if (!result.evidence) result.evidence = checkpointEvidence(checkpoint);
+    if (!result.evidence)
+      throw Error("No verified evidence available for publication.");
     remaining();
     git(
       dir,
@@ -544,11 +796,17 @@ async function processJob(job: Job) {
       `${config.conventions ? "feat: " : ""}implement ${result.requirement} (${job.path ?? "#" + job.id})`,
     );
     result.commit = git(dir, "rev-parse", "HEAD");
+    saveCheckpoint("committed", { commit: result.commit });
     if (git(dir, "rev-parse", "HEAD^{tree}") !== result.evidence.tree)
       throw Error(
         "Committed content differs from the tested tree. Refusing publication.",
       );
-    guard.inspect({ ticket: job.id, expected: startCommit, ownBranch: branch });
+    guard.inspect({
+      ticket: job.id,
+      expected: startCommit,
+      ownBranch: branch,
+      resume: Boolean(resume),
+    });
     if (
       git(dir, "branch", "--show-current") !== branch ||
       git(dir, "rev-parse", "HEAD^") !== startCommit ||
@@ -599,6 +857,7 @@ async function processJob(job: Job) {
         body,
       );
     }
+    saveCheckpoint("published", { commit: result.commit, pr: result.pr });
     state(job, "in-progress", "in-review");
     result.status = "in-review";
     console.log("Review:", result.pr || branch);
@@ -632,7 +891,7 @@ async function processJob(job: Job) {
     console.log("Report:", report);
   }
 }
-async function work(mode = "--once") {
+async function work(mode = "--once", resumeRunId?: string) {
   if (!["--once", "--batch", "--watch"].includes(mode))
     throw Error("Choose --once, --batch or --watch.");
   if (!output(root, "bwrap", "--version"))
@@ -656,7 +915,9 @@ async function work(mode = "--once") {
   try {
     do {
       guard.inspect({ advance: true });
-      const jobs = queue();
+      const jobs = resumeRunId
+        ? [planResume(root, guard, resumeRunId).job]
+        : queue();
       if (!jobs.length)
         console.log("No approved, unblocked jobs. See ./factory guide step 5.");
       for (const job of mode === "--once" ? jobs.slice(0, 1) : jobs) {
@@ -676,10 +937,11 @@ async function work(mode = "--once") {
             rl.close();
           }
         }
-        await processJob(job);
+        await processJob(job, resumeRunId);
       }
-      if (mode === "--watch") await new Promise((r) => setTimeout(r, 60000));
-    } while (mode === "--watch");
+      if (mode === "--watch" && !resumeRunId)
+        await new Promise((r) => setTimeout(r, 60000));
+    } while (mode === "--watch" && !resumeRunId);
   } finally {
     unlock();
   }
@@ -698,6 +960,13 @@ async function main() {
     return cleanup(guard, mode === "--dry-run");
   }
   if (cmd === "doctor") return doctor();
+  if (cmd === "resume") {
+    if (!mode || process.argv.length > 4)
+      throw Error("Use ./factory resume <run-id>");
+    guard.identity();
+    doctor();
+    return work("--once", mode);
+  }
   if (cmd === "work") {
     guard.identity();
     doctor();
@@ -725,7 +994,7 @@ async function main() {
     return;
   }
   console.log(
-    "Use ./factory doctor | status | watch [overview|<role>] | sanity | cleanup [--dry-run] | guide | analyse | plan | cockpit | work [--once|--batch|--watch]",
+    "Use ./factory doctor | status | watch [overview|<role>] | sanity | cleanup [--dry-run] | resume <run-id> | guide | analyse | plan | cockpit | work [--once|--batch|--watch]",
   );
 }
 main().catch((e) => {

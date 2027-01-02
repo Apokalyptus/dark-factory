@@ -10,6 +10,16 @@ You are now in your software project. You can close the builder. Run commands in
 6. `./factory work --once` runs one job in a separate working folder. `--batch` takes the current queue; `--watch` checks every minute until Ctrl+C. Only run in trusted projects. The developer uses Pi edit/write tools in the ticket worktree. Bubblewrap restricts persistent writes to that folder and protects existing factory and Git files. The developer still has network and host read access. Linked files in editable paths are unsupported. Refresh expired credentials in Pi before retrying. Development and checks require Linux and bubblewrap (`bwrap`); install the `bubblewrap` package with your system package manager, e.g. `sudo apt install bubblewrap` on Ubuntu. Checks see a read-only project, system binaries under /usr, existing node_modules and writable /tmp, without your home or network. Install trusted dependencies yourself first. Interactive Pi and its read tools are not sandboxed. Pi sends project context to your chosen provider. No automatic merge.
 7. Read `.factory/reports/` and inspect the branch or GitHub pull request (a proposal to merge changes). After manual merge, run `./factory sanity` and `./factory cleanup --dry-run` to preview cleanup, then `./factory cleanup` to fast-forward the base branch, remove verified merged factory branches and synchronize ticket status. Reports and failed worktrees are always kept. For blocked jobs inspect `git worktree list` and the report before retrying. Never remove a worktree with unsaved edits. If `./factory sanity` reports a stale `.git/factory.lock` and no worker is running, remove it manually. If the base branch diverged or upstream changed `.factory/`, review and reconcile manually (`git status`, `git pull --ff-only`).
 
+### Resume an interrupted local run
+
+Each new worker run writes `.factory/reports/<run-id>/checkpoint.json`. If an agent or check interrupts a local Markdown-ticket run, inspect `result.json`, the checkpoint and `git worktree list`. After stopping the old worker and reviewing the preserved files, continue the same run explicitly:
+
+```sh
+./factory resume <run-id>
+```
+
+Resume is refused if the ticket, factory configuration, readiness policy, base commit, branch, worktree or staged/unstaged content changed. It never deletes reports or merges a branch. A tested checkpoint is checked again before reviews; an approved reviewer is not invented from an earlier aborted response. Already published runs only report their existing branch/PR. GitHub-issue resume is not enabled in this version. Use `./factory work --once` for a new run, not to duplicate an interrupted one.
+
 ## Before a ticket starts
 
 `ready-for-agent` is permission to check a ticket, not permission to skip checks. Start with `.factory/ticket-example.md`. Keep the same `Requirement: REQ-TEMP-1` in your specification and related tickets. Write `AC-1: ...`, `AC-2: ...` for concrete outcomes. The file `.factory/definition-of-ready.md` explains each required field. Check additional boxes there to require extra answers in your project. Save the changes in Git.

@@ -17,3 +17,9 @@ The builder prepares an independent development process for one project at a tim
 **Worker**: The coordinator that takes an approved ticket through implementation, checks and review.
 
 **Gate**: A quality condition that must be met before work can advance.
+
+**Run**: One identified attempt to move a ticket through the worker. A run has a stable ID, branch, worktree and report directory.
+
+**Checkpoint**: The versioned record of a run's last safe step and the identity of its ticket, configuration, base and worktree.
+
+**Resume**: An explicit continuation of an existing run after validating its checkpoint. Resume never creates a new ticket approval or skips a required gate.

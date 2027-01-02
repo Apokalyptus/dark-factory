@@ -34,6 +34,10 @@ This project follows Semantic Versioning. Release notes use Keep a Changelog cat
 - Optional per-role thinking levels in Advanced setup, with `default` preserving existing behavior.
 - Structured agent termination diagnostics and bounded review prompts with file maps for large changes.
 
+### Added
+
+- Atomic per-run checkpoints and explicit `./factory resume <run-id>` for interrupted local Markdown-ticket runs. Resume validates ticket/config/base/worktree identity, rechecks evidence and preserves manual review and merge gates.
+
 ### Known limitations
 
-- Linux worker checks require bubblewrap. Real AI and hosted GitHub acceptance trials are pending. No automatic migration or merge.
+- Linux worker checks require bubblewrap. Real AI and hosted GitHub acceptance trials are pending. No automatic migration or merge. Resume currently supports local Markdown tickets only; GitHub resume and parallel workers are not enabled.
