@@ -20,6 +20,16 @@ Each new worker run writes `.factory/reports/<run-id>/checkpoint.json`. If an ag
 
 Resume is refused if the ticket, factory configuration, readiness policy, base commit, branch, worktree or staged/unstaged content changed. It never deletes reports or merges a branch. A tested checkpoint is checked again before reviews; an approved reviewer is not invented from an earlier aborted response. Already published runs only report their existing branch/PR. GitHub-issue resume is not enabled in this version. Use `./factory work --once` for a new run, not to duplicate an interrupted one.
 
+### Import a preserved recovery worktree
+
+If an older run has no checkpoint or its base is no longer current, do not invent a checkpoint. After reviewing the source, import it as a **new run** from the current base:
+
+```sh
+./factory import <ticket-id> /path/to/recovery-worktree
+```
+
+The source must be a local recovery branch outside the current project. The command records source branch, HEAD, tree and content hashes in `import-provenance.json` and the new checkpoint. It copies only ordinary text-file changes, rejects protected paths, links, binary files, deletions and unrelated overwrites, and leaves the source unchanged. Definition of Ready, all tests, tester and reviewer run again; earlier approvals are not inherited. Import currently supports local repositories only and never merges automatically.
+
 ## Before a ticket starts
 
 `ready-for-agent` is permission to check a ticket, not permission to skip checks. Start with `.factory/ticket-example.md`. Keep the same `Requirement: REQ-TEMP-1` in your specification and related tickets. Write `AC-1: ...`, `AC-2: ...` for concrete outcomes. The file `.factory/definition-of-ready.md` explains each required field. Check additional boxes there to require extra answers in your project. Save the changes in Git.

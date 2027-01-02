@@ -23,3 +23,5 @@ The builder prepares an independent development process for one project at a tim
 **Checkpoint**: The versioned record of a run's last safe step and the identity of its ticket, configuration, base and worktree.
 
 **Resume**: An explicit continuation of an existing run after validating its checkpoint. Resume never creates a new ticket approval or skips a required gate.
+
+**Import**: The creation of a new run from a preserved recovery worktree. Import records its source and requires fresh checks and reviews; it does not inherit earlier approvals.
