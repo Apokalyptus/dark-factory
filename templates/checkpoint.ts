@@ -67,6 +67,7 @@ export const checkpointSchema = z.object({
     .regex(/^[a-f0-9]{40,64}$/)
     .optional(),
   pr: z.string().default(""),
+  importedFrom: z.record(z.string(), z.string()).optional(),
   updatedAt: z.string(),
 });
 export type Checkpoint = z.infer<typeof checkpointSchema>;
@@ -176,6 +177,7 @@ export function advanceCheckpoint(
     "startCommit",
     "branch",
     "worktree",
+    "importedFrom",
   ] as const)
     if (next[key] !== previous[key])
       throw Error(`Checkpoint identity field ${key} cannot change.`);

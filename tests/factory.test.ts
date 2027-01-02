@@ -1462,3 +1462,101 @@ test(
     assert.equal(result.status, "in-review");
   },
 );
+
+test(
+  "REQ-IMPORT: recovery worktree is imported as a new run with provenance",
+  { skip: !isolation },
+  (t) => {
+    const f = fixture(t);
+    f.prepare();
+    const source = join(f.temp, "recovery");
+    f.git("worktree", "add", "-b", "recovery/source", source);
+    writeFileSync(
+      join(source, "convert.cjs"),
+      "module.exports = c => c*9/5+32\n",
+    );
+    writeFileSync(
+      join(source, "convert.test.cjs"),
+      'require("node:test")( "DF_1_AC_1", () => require("node:assert").equal(require("./convert.cjs")(0), 32));\n',
+    );
+    f.git("-C", source, "add", "convert.cjs", "convert.test.cjs");
+    const sourceHead = f.git("-C", source, "rev-parse", "HEAD").trim();
+    const mainHead = f.git("rev-parse", "HEAD").trim();
+    const output = f.cmd(f.root, "./factory", ["import", "1", source]);
+    assert.match(output, /Imported 2 files from recovery\/source/);
+    assert.match(output, /Review: factory\/issue-1-/);
+    assert.equal(f.git("rev-parse", "HEAD").trim(), mainHead);
+    assert.equal(f.git("-C", source, "rev-parse", "HEAD").trim(), sourceHead);
+    const reports = join(f.root, ".factory/reports");
+    const runId = readdirSync(reports).find((name) => /^\d+-1$/.test(name))!;
+    const report = join(reports, runId);
+    const checkpoint = JSON.parse(
+      readFileSync(join(report, "checkpoint.json"), "utf8"),
+    );
+    assert.equal(checkpoint.step, "published");
+    assert.equal(checkpoint.importedFrom.sourceBranch, "recovery/source");
+    assert.equal(checkpoint.importedFrom.sourceHead, sourceHead);
+    assert.ok(checkpoint.importedFrom.importedContentSha256);
+    const provenance = JSON.parse(
+      readFileSync(join(report, "import-provenance.json"), "utf8"),
+    );
+    assert.equal(provenance.sourceWorktree, source);
+    const result = JSON.parse(
+      readFileSync(join(report, "result.json"), "utf8"),
+    );
+    assert.equal(result.status, "in-review");
+    assert.equal(result.reviews.length, 2);
+    assert.equal(result.startCommit, mainHead);
+    assert.notEqual(result.branch, "recovery/source");
+  },
+);
+
+test(
+  "REQ-IMPORT: protected files, links and unrelated overwrites are refused",
+  { skip: !isolation },
+  (t) => {
+    const f = fixture(t);
+    f.prepare();
+    const source = join(f.temp, "recovery");
+    f.git("worktree", "add", "-b", "recovery/source", source);
+    writeFileSync(join(source, ".factory-setup"), "bad");
+    assert.match(
+      f.cmd(f.root, "./factory", ["import", "1", source], "", 1),
+      /protected|no applicable/,
+    );
+    rmSync(join(source, ".factory-setup"));
+    writeFileSync(join(source, "convert.cjs"), "module.exports = () => 32;\n");
+    writeFileSync(join(f.root, "convert.cjs"), "// unrelated local work\n");
+    assert.match(
+      f.cmd(f.root, "./factory", ["import", "1", source], "", 1),
+      /working tree is dirty|Commit the project and factory settings first/,
+    );
+  },
+);
+
+test(
+  "REQ-IMPORT: diverged committed target content is not overwritten",
+  { skip: !isolation },
+  (t) => {
+    const f = fixture(t);
+    f.prepare();
+    const source = join(f.temp, "recovery");
+    f.git("worktree", "add", "-b", "recovery/source", source);
+    writeFileSync(join(source, "convert.cjs"), "module.exports = () => 32;\n");
+    writeFileSync(
+      join(source, "convert.test.cjs"),
+      'require("node:test")("DF_1_AC_1", () => require("node:assert").equal(require("./convert.cjs")(0), 32));\n',
+    );
+    f.git("-C", source, "add", "convert.cjs", "convert.test.cjs");
+    writeFileSync(
+      join(f.root, "convert.cjs"),
+      "// newer target implementation\n",
+    );
+    f.git("add", "convert.cjs");
+    f.git("commit", "-m", "advance target independently");
+    assert.match(
+      f.cmd(f.root, "./factory", ["import", "1", source], "", 1),
+      /unrelated current content/,
+    );
+  },
+);

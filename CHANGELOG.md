@@ -37,7 +37,8 @@ This project follows Semantic Versioning. Release notes use Keep a Changelog cat
 ### Added
 
 - Atomic per-run checkpoints and explicit `./factory resume <run-id>` for interrupted local Markdown-ticket runs. Resume validates ticket/config/base/worktree identity, rechecks evidence and preserves manual review and merge gates.
+- `./factory import <ticket-id> <source-worktree>` creates a new run from a preserved local recovery worktree with source provenance and fresh checks/reviews.
 
 ### Known limitations
 
-- Linux worker checks require bubblewrap. Real AI and hosted GitHub acceptance trials are pending. No automatic migration or merge. Resume currently supports local Markdown tickets only; GitHub resume and parallel workers are not enabled.
+- Linux worker checks require bubblewrap. Real AI and hosted GitHub acceptance trials are pending. No automatic migration or merge. Resume/import currently support local repositories only; GitHub resume/import and parallel workers are not enabled.

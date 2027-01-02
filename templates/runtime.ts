@@ -32,6 +32,7 @@ import {
 } from "./checkpoint.ts";
 import { planResume } from "./resume.ts";
 import { worktreeHash } from "./worktree-state.ts";
+import { applyImport, planImport, type ImportPlan } from "./import.ts";
 import {
   activeRules,
   assess,
@@ -335,8 +336,17 @@ async function ready(job: Job, report: string, timeout: number) {
   reporter.report("planner", "idle", "Definition of Ready passed", job.id);
   return true;
 }
-async function processJob(job: Job, resumeRunId?: string) {
+async function processJob(
+  job: Job,
+  resumeRunId?: string,
+  importSource?: string,
+) {
   const start = Date.now();
+  if (resumeRunId && importSource)
+    throw Error("Choose resume or import, not both.");
+  const imported: ImportPlan | undefined = importSource
+    ? planImport(root, guard, job.id, importSource)
+    : undefined;
   const resume = resumeRunId ? planResume(root, guard, resumeRunId) : undefined;
   if (resume?.checkpoint.step === "published") {
     console.log(resume.message);
@@ -371,6 +381,7 @@ async function processJob(job: Job, resumeRunId?: string) {
       new Date(start).toISOString(),
     );
     checkpoint.retries = { checks: config.retries, review: config.reviews };
+    if (imported) checkpoint.importedFrom = imported.provenance;
     writeCheckpoint(root, checkpoint);
   }
   const saveCheckpoint = (
@@ -469,13 +480,34 @@ async function processJob(job: Job, resumeRunId?: string) {
     if (!resume) {
       git(root, "worktree", "add", "-b", branch, dir, startCommit);
       saveCheckpoint("worktree");
+      if (imported) {
+        applyImport(dir, imported);
+        const tree = git(dir, "write-tree");
+        saveCheckpoint("implemented", {
+          attempt: 1,
+          tree,
+          worktreeHash: worktreeHash(dir),
+        });
+        writeFileSync(
+          join(report, "import-provenance.json"),
+          JSON.stringify(imported.provenance, null, 2) + "\n",
+          { mode: 0o600 },
+        );
+        console.log(
+          `Imported ${imported.files.length} files from ${imported.sourceBranch} (${imported.sourceHead})`,
+        );
+      }
     }
     let feedback = checkpoint.feedback;
     let correction: "checks" | "review" | undefined;
     const retries = { ...checkpoint.retries };
     let attempt = checkpoint.attempt;
+    const importedImplementation = Boolean(imported);
     for (;;) {
-      if (resume && checkpoint.step === "implemented") {
+      if (
+        (resume || importedImplementation) &&
+        checkpoint.step === "implemented"
+      ) {
         stageDeveloperChanges(dir);
         attempt++;
         const tree = git(dir, "write-tree");
@@ -506,7 +538,7 @@ async function processJob(job: Job, resumeRunId?: string) {
         continue;
       }
       if (
-        resume &&
+        (resume || importedImplementation) &&
         ["tested", "tester-reviewed", "revalidated", "reviewed"].includes(
           checkpoint.step,
         )
@@ -891,7 +923,11 @@ async function processJob(job: Job, resumeRunId?: string) {
     console.log("Report:", report);
   }
 }
-async function work(mode = "--once", resumeRunId?: string) {
+async function work(
+  mode = "--once",
+  resumeRunId?: string,
+  importSource?: string,
+) {
   if (!["--once", "--batch", "--watch"].includes(mode))
     throw Error("Choose --once, --batch or --watch.");
   if (!output(root, "bwrap", "--version"))
@@ -917,7 +953,13 @@ async function work(mode = "--once", resumeRunId?: string) {
       guard.inspect({ advance: true });
       const jobs = resumeRunId
         ? [planResume(root, guard, resumeRunId).job]
-        : queue();
+        : importSource
+          ? queue().filter((job) => job.id === importSource.split(":")[0])
+          : queue();
+      if (importSource && jobs.length !== 1)
+        throw Error(
+          `Import ticket ${importSource.split(":")[0]} is not approved and unblocked.`,
+        );
       if (!jobs.length)
         console.log("No approved, unblocked jobs. See ./factory guide step 5.");
       for (const job of mode === "--once" ? jobs.slice(0, 1) : jobs) {
@@ -937,11 +979,17 @@ async function work(mode = "--once", resumeRunId?: string) {
             rl.close();
           }
         }
-        await processJob(job, resumeRunId);
+        await processJob(
+          job,
+          resumeRunId,
+          importSource?.includes(":")
+            ? importSource.slice(importSource.indexOf(":") + 1)
+            : undefined,
+        );
       }
-      if (mode === "--watch" && !resumeRunId)
+      if (mode === "--watch" && !resumeRunId && !importSource)
         await new Promise((r) => setTimeout(r, 60000));
-    } while (mode === "--watch" && !resumeRunId);
+    } while (mode === "--watch" && !resumeRunId && !importSource);
   } finally {
     unlock();
   }
@@ -960,6 +1008,13 @@ async function main() {
     return cleanup(guard, mode === "--dry-run");
   }
   if (cmd === "doctor") return doctor();
+  if (cmd === "import") {
+    if (!mode || !process.argv[4] || process.argv.length > 5)
+      throw Error("Use ./factory import <ticket-id> <source-worktree>");
+    guard.identity();
+    doctor();
+    return work("--once", undefined, `${mode}:${process.argv[4]}`);
+  }
   if (cmd === "resume") {
     if (!mode || process.argv.length > 4)
       throw Error("Use ./factory resume <run-id>");
@@ -994,7 +1049,7 @@ async function main() {
     return;
   }
   console.log(
-    "Use ./factory doctor | status | watch [overview|<role>] | sanity | cleanup [--dry-run] | resume <run-id> | guide | analyse | plan | cockpit | work [--once|--batch|--watch]",
+    "Use ./factory doctor | status | watch [overview|<role>] | sanity | cleanup [--dry-run] | resume <run-id> | import <ticket-id> <source-worktree> | guide | analyse | plan | cockpit | work [--once|--batch|--watch]",
   );
 }
 main().catch((e) => {
